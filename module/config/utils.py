@@ -69,13 +69,27 @@ def read_file(file: str):
             logger.warning(f'[配置] 不支持的配置文件后缀: {ext}')
             return {}
 
-def write_file(file: str, data):
+def merge_config_changes(latest: dict, previous: dict, data: dict) -> None:
+    """把当前模型改动合入磁盘上的最新配置。"""
+    for key in previous.keys() - data.keys():
+        latest.pop(key, None)
+    for key, value in data.items():
+        if key in previous and value == previous[key]:
+            continue
+        if isinstance(value, dict) and isinstance(previous.get(key), dict) and isinstance(latest.get(key), dict):
+            merge_config_changes(latest[key], previous[key], value)
+        else:
+            latest[key] = value
+
+
+def write_file(file: str, data, *, previous: dict = None):
     """
     Write data into a file, supports both .yaml and .json format.
 
     Args:
         file (str):
         data (dict, list):
+        previous: 保存 JSON 配置时用于比较改动的原始模型数据。
     """
     folder = os.path.dirname(file)
     if not os.path.exists(folder):
@@ -94,6 +108,14 @@ def write_file(file: str, data):
                     yaml.safe_dump(data, f, default_flow_style=False, encoding='utf-8', allow_unicode=True,
                                    sort_keys=False)
         elif ext == '.json':
+            if previous is not None and os.path.isfile(file):
+                with open(file, encoding='utf-8') as f:
+                    latest = json.load(f)
+                if latest:
+                    if data == previous:
+                        return
+                    merge_config_changes(latest, previous, data)
+                    data = latest
             with atomic_write(file, overwrite=True, encoding='utf-8', newline='') as f:
                 s = json.dumps(data, indent=2, ensure_ascii=False, sort_keys=False, default=str)
                 f.write(s)

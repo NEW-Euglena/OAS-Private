@@ -10,7 +10,7 @@ import re
 import inflection
 
 from pathlib import Path
-from pydantic import BaseModel, ValidationError, Field
+from pydantic import BaseModel, ValidationError, Field, PrivateAttr
 
 from module.config.utils import *
 from module.logger import logger
@@ -98,6 +98,7 @@ from tasks.BudokaiTournament.config import BudokaiTournament
 # ----------------------------------------------------------------------------------------------------------------------
 
 class ConfigModel(ConfigBase):
+    _saved_data: dict | None = PrivateAttr(default=None)
     config_name: str = "oas"
     running_task: str = ''
     script: Script = Field(default_factory=Script)
@@ -199,6 +200,7 @@ class ConfigModel(ConfigBase):
         data = self.read_json(config_name)
         data["config_name"] = config_name
         super().__init__(**data)
+        super().__setattr__('_saved_data', self.model_dump())
 
     def __setattr__(self, key, value):
         """
@@ -222,7 +224,7 @@ class ConfigModel(ConfigBase):
         return read_file(filepath)
 
     @staticmethod
-    def write_json(config_name: str, data) -> None:
+    def write_json(config_name: str, data, *, previous: dict = None) -> None:
         """
 
         :param config_name: 不带后缀
@@ -230,7 +232,7 @@ class ConfigModel(ConfigBase):
         :return:
         """
         filepath = Path.cwd() / "config" / f"{config_name}.json"
-        write_file(filepath, data)
+        write_file(filepath, data, previous=previous)
 
     def gui_args(self, task: str) -> str:
         """
@@ -274,7 +276,9 @@ class ConfigModel(ConfigBase):
 
         :return:
         """
-        self.write_json(self.config_name, self.model_dump())
+        data = self.model_dump()
+        self.write_json(self.config_name, data, previous=self._saved_data)
+        super().__setattr__('_saved_data', data)
 
     @staticmethod
     def type(key: str) -> str:
@@ -552,11 +556,10 @@ class ConfigModel(ConfigBase):
         # logger.info(f"new config: {data}")
 
         # write to json config  file
-        self.write_json(self.config_name, data)
+        self.write_json(self.config_name, data, previous=self._saved_data)
 
         # reload from the newly modified json config file
-        data = self.read_json(self.config_name)
-        super().__init__(**data)
+        self.__init__(config_name=self.config_name)
 
 
 if __name__ == "__main__":
