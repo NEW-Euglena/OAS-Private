@@ -18,31 +18,22 @@ class ScriptTask(GameUi, DelegationAssets):
 
     def run(self):
         self.goto_page(page_delegation)
-        self.check_reward()
+        retry = self.check_reward()
+        if not self.appear(self.I_REWARDS_MIN):
+            self.set_next_run(task='Delegation', success=False, finish=True, server=False)
+            raise TaskEnd
         con: DelegationConfig = self.config.delegation.delegation_config
-        if con.miyoshino_painting:
-            self.delegate_one('画')
-        if con.bird_feather:
-            self.delegate_one('鸟羽')
-        if con.find_earring:
-            self.delegate_one('寻找耳环')
-        if con.cat_boss:
-            self.delegate_one('猫老大')
-        if con.miyoshino:
-            self.delegate_one('接送')
-        if con.strange_trace:
-            self.delegate_one('痕迹')
+        for enabled, name in ((con.miyoshino_painting, '画'), (con.bird_feather, '鸟羽'),
+                              (con.find_earring, '寻找耳环'), (con.cat_boss, '猫老大'),
+                              (con.miyoshino, '接送'), (con.strange_trace, '痕迹')):
+            if enabled:
+                retry = self.delegate_one(name) or retry
 
-
-        self.set_next_run(task='Delegation', success=True, finish=True)
+        self.set_next_run(task='Delegation', success=not retry, finish=True, server=not retry)
         raise TaskEnd
 
     def delegate_one(self, name: str) -> bool:
-        """
-        委派一个任务
-        :param name:
-        :return:
-        """
+        """尝试派发指定任务，遇到已进行中的委派时返回 True 以安排复查。"""
         def ui_click(click, stop):
             # 选式神：目标没出现最多等 10 秒，页面已变时不再空转
             if not self.ui_click_until_appear_or_timeout(click, stop, interval=1.5, timeout=10):
@@ -82,7 +73,7 @@ class ScriptTask(GameUi, DelegationAssets):
                     if self.appear_then_click(self.I_D_BACK, interval=1.2):
                         continue
                 self.wait_until_appear(self.I_REWARDS_MIN, wait_time=3)
-                return False
+                return True
             if self.appear_then_click(self.I_D_SKIP, interval=0.8):
                 continue
             if self.appear_then_click(self.I_D_CONFIRM, interval=0.8):
@@ -112,44 +103,68 @@ class ScriptTask(GameUi, DelegationAssets):
                 continue
         # ui_click(self.C_D_5, self.I_D_SELECT_5)
         # self.ui_click_until_disappear(self.I_D_START)
+        return False
 
-    def check_reward(self):
-        check_timer = Timer(3)
-        check_timer.start()
-        while 1:
+    def check_reward(self) -> bool:
+        """逐条处理完成的委派，返回是否需要按失败间隔复查。"""
+        check_timer = Timer(3).start()
+        reward_timer = Timer(15).start()
+        skipped_rows = []
+        row = None
+        opened = received = retry = False
+        clicks = {}
+        while True:
             self.screenshot()
-            if self.appear_then_click(self.I_REWARDS_GET, interval=1):
-                check_timer.reset()
-                continue
-            if self.appear_then_click(self.I_REWARDS_CHAT, interval=1):
-                check_timer.reset()
-                continue
-            if self.appear_then_click(self.I_CHAT_1, interval=1):
-                check_timer.reset()
-                continue
-            if self.appear_then_click(self.I_CHAT_2, interval=1):
-                check_timer.reset()
-                continue
-            if self.appear_then_click(self.I_REWARDS_DONE, interval=1):
-                check_timer.reset()
-                continue
-            if self.appear_then_click(self.I_REWARDS_FALSE, interval=1):
-                check_timer.reset()
+            in_progress = self.appear(self.I_D_BACK)
+            if not in_progress and self.appear(self.I_REWARDS_MIN):
+                if row is not None:
+                    if not opened and not check_timer.reached():
+                        continue
+                    if received:
+                        # 领奖后列表可能重排，重新检查当前可见的条目。
+                        skipped_rows.clear()
+                    else:
+                        skipped_rows.append(row)
+                        retry = True
+                    row = None
+                    check_timer.reset()
+
+                results = self.O_D_DONE.detect_and_ocr(self.device.image, logDisplay=False)
+                rows = sorted(int(result.box[0][1]) for result in results if result.ocr_text.strip() == '完成')
+                row = next((y for y in rows if all(abs(y - skipped) > 12 for skipped in skipped_rows)), None)
+                if row is not None:
+                    x, y, width, height = self.C_D_DONE.roi_front
+                    # 首条「完成」文字距识别区顶部约 8 像素，其它条目沿用同一列点击区。
+                    self.device.click_record_clear()
+                    self.device.click(x=x + width // 2, y=y + height // 2 + row - 8,
+                                      control_name=self.C_D_DONE.name)
+                    opened = received = False
+                    clicks.clear()
+                    check_timer.reset()
+                    reward_timer.reset()
+                elif check_timer.reached():
+                    return retry
                 continue
 
-
-            if not self.appear(self.I_REWARDS_MIN):
-                # 不在奖励页时也要能退出，否则计时到了也走不到下面的判断
-                if check_timer.reached():
+            if check_timer.reached() or reward_timer.reached():
+                logger.warning('式神委派: 领奖界面未恢复，下轮复查')
+                return True
+            opened = True
+            if in_progress:
+                if not retry:
+                    logger.info('式神委派: 当前详情仍在进行，返回检查其它条目')
+                retry = True
+                actions = (self.I_UI_CANCEL, self.I_D_BACK)
+            else:
+                actions = (self.I_UI_CANCEL, self.I_REWARDS_GET, self.I_REWARDS_FALSE, self.I_REWARDS_DONE,
+                           self.I_CHAT_1, self.I_CHAT_2, self.I_REWARDS_CHAT)
+            for action in actions:
+                limit = 8 if action is self.I_REWARDS_CHAT else 4
+                if clicks.get(action.name, 0) < limit and self.appear_then_click(action, interval=1):
+                    clicks[action.name] = clicks.get(action.name, 0) + 1
+                    received = received or action in (self.I_REWARDS_GET, self.I_REWARDS_FALSE)
+                    check_timer.reset()
                     break
-                continue
-            if check_timer.reached():
-                break
-            # 游戏对「完成」文字正中点击偶尔不响应，改用右移过的独立点击区
-            if self.ocr_appear_click(self.O_D_DONE, action=self.C_D_DONE, interval=1):
-                check_timer.reset()
-                continue
-
 
 if __name__ == '__main__':
     from module.config.config import Config
