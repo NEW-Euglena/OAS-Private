@@ -26,6 +26,23 @@ class LoginService(
         super().__init__(*wargs, **kwargs)
         self.character = self.config.restart.login_character_config.character
         self.O_LOGIN_SPECIFIC_SERVE.keyword = self.character
+        self.apple_or_android = self._resolve_login_platform()
+
+    def _resolve_login_platform(self) -> bool:
+        """平台选择页（网易账号在 iOS/Android 双平台都有角色时弹出）点选哪端的依据：
+        重启后快捷登录的是轮换最后停留的账号，从轮换配置取完成时间最新一条的平台；
+        轮换未启用或列表全空时默认安卓（模拟器为安卓客户端）"""
+        try:
+            account_list = self.config.alt_accounts.alt_account_list or []
+            latest = max(account_list, key=lambda info: info.last_complete_time)
+        except (AttributeError, ValueError):
+            return True
+        if not latest.is_valid():
+            return True
+        logger.info('[登录] 平台选择跟随轮换最后账号 %s-%s：%s',
+                    latest.character, latest.svr,
+                    '安卓' if latest.apple_or_android else '苹果')
+        return latest.apple_or_android
 
     def _app_handle_login(self) -> bool:
         """
@@ -75,6 +92,17 @@ class LoginService(
             self.screenshot()
             # 截图与窗口枚举有竞态，截图后再查一次，避免刚出现的 MPay 进入图像识别
             if handle_desktop_login_popup():
+                continue
+            # 网易账号在 iOS/Android 双平台都有角色时，登录中途会弹平台选择页
+            # （苹果/安卓图标 + 进入游戏）。必须先点平台图标，直接点"进入游戏"进不了
+            # 区服页；且登录弹窗的"登录"按钮 ROI 与平台图标区域重叠，该分支必须排在
+            # 网易登录弹窗分支之前，否则点登录按钮会把平台选择页打回账号选择页来回打转
+            if self.appear(SwitchAccountAssets.I_SA_LOGIN_FORM_APPLE, interval=0.8):
+                platform_btn = SwitchAccountAssets.I_SA_LOGIN_FORM_ANDROID \
+                    if self.apple_or_android else SwitchAccountAssets.I_SA_LOGIN_FORM_APPLE
+                if self.appear_then_click(platform_btn, interval=1.5):
+                    logger.info('[登录] 点击%s平台图标',
+                                '安卓' if self.apple_or_android else '苹果')
                 continue
             # 网易通行证快捷登录弹窗：模态遮罩会挡住底下的「进入游戏」，但 OCR 仍能读到
             # 被遮暗的文字导致连点无效，必须先点弹窗内的「登录」按钮走通行证快捷登录
