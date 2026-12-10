@@ -48,7 +48,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             self.goto_page(page_shikigami_records)
             self.checkout_soul()
         self.goto_page(page_rwt)
-        # 进图先读顶部「今日挑战次数」，0 次直接结束，避免空跑灯笼与首领流程
+        # 进图先读顶部「今日挑战次数」，确认已用完再跳过灯笼与首领流程
         if not self._check_challenge_count():
             self.goto_page(page_main)
             self.set_next_run(task='DemonEncounter', success=False, finish=True, server=True)
@@ -75,17 +75,23 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
     def _check_challenge_count(self) -> bool:
         """
-        读地图顶部的「今日挑战次数」，返回 True 表示还有剩余次数。
-        DigitCounter 返回 (剩余, 已用, 总数)，连续识别失败时假设仍有次数。
+        读地图顶部的「今日挑战次数」，连续三帧确认无剩余次数才返回 False。
         """
-        for _ in range(3):
+        zero_reads = 0
+        for attempt in range(3):
+            if attempt:
+                sleep(1)
             self.screenshot()
-            current, _remain, total = self.O_DE_CHALLENGE_COUNT.ocr(self.device.image)
+            current, _used, total = self.O_DE_CHALLENGE_COUNT.ocr(self.device.image)
             if total > 0:
                 logger.info(f'[逢魔] 今日首领挑战次数: {current}/{total}')
-                return current > 0
-            sleep(1)
-        logger.warning('[逢魔] 挑战次数识别失败，默认仍有剩余次数')
+                if current > 0:
+                    return True
+                zero_reads += 1
+        if zero_reads == 3:
+            logger.info('[逢魔] 连续三帧确认首领挑战次数为 0，结束任务')
+            return False
+        logger.warning('[逢魔] 未能连续三帧确认挑战次数为 0，继续尝试挑战')
         return True
 
     def execute_boss(self):
