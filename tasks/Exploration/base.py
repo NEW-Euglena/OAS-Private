@@ -107,8 +107,16 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
     O_E_SUSHI_NUMBER = RuleOcr(
         roi=(881, 0, 181, 53), area=(881, 0, 181, 53),
         mode='Single', method='Default', keyword='', name='sushi_number')
-    # 详情页右下角成就提示横幅(困难选中态): 含「可同时解锁」= 章节成就未达成,
-    # 横幅消失即已达成, 据此跳过无需重复清怪的章节
+    # 详情页探索按钮上方的「成就奖励」气泡(困难选中态): 困难 boss 未击杀时
+    # 挂载, 只裁左侧「成就/奖励」两行文字本体(含气泡自身红描边一角), 避开
+    # 右侧每章不同的奖励图标; 离线正样本 0.986、29 张历史杂图零误命中
+    I_E_ACHIEVEMENT_BUBBLE = RuleImage(
+        roi_front=(1005, 498, 49, 54), roi_back=(960, 470, 270, 135),
+        threshold=0.85, method='Template matching',
+        file='./tasks/Exploration/res/explore_achievement_bubble.png')
+    # 详情页右下角成就提示横幅(困难选中态): 含「可同时解锁」= 章节成就未达成;
+    # 但横幅只在普通难度成就未解锁的章节显示(普通已通关的章节无此提示),
+    # 不能单独作为已达成判据, 仅作气泡判据的兜底
     O_E_ACHIEVEMENT_HINT = RuleOcr(
         roi=(840, 680, 425, 36), area=(840, 680, 425, 36),
         mode='Full', method='Default', keyword='可同时解锁', name='achievement_hint')
@@ -599,11 +607,11 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
                 return None
         return None
 
-    def _scan_sidebar(self) -> tuple[list, list]:
-        """扫描章节侧边栏。
+    def _scan_sidebar_named(self) -> list:
+        """OCR 章节名并配对坐标, 返回 [(level, (x, y)), ...], 按 y 升序。
 
-        返回 (带成就宝箱的章节行, 可见章节列表):
-        行为 (ExplorationLevel, (x, y)), 即章节名点击中心; 两列均按章节序升序。
+        侧边栏可见章节是连续的, 与相邻行章节序相差超过 2 的解析结果视为
+        误读丢弃(如 第七章 被重误读成 第十意 后会被错恢复成 第十章)。
         要求调用前已截图且侧边栏展开。
         """
         results = self.O_E_EXPLORATION_LEVEL_NUMBER.detect_and_ocr(self.device.image)
@@ -617,9 +625,7 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
             box = np.array(r.box)
             named.append((level, (box[:, 0].mean() + roi_x, box[:, 1].mean() + roi_y)))
         if not named:
-            return [], []
-        # 侧边栏可见章节是连续的, 与相邻行章节序相差超过 2 的解析结果视为
-        # 误读丢弃(如 第七章 被重误读成 第十意 后会被错恢复成 第十章)
+            return []
         named.sort(key=lambda t: t[1][1])
         filtered = []
         prev_index = None
@@ -629,7 +635,16 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
                 continue
             filtered.append((level, pos))
             prev_index = index
-        named = filtered
+        return filtered
+
+    def _scan_sidebar(self) -> tuple[list, list]:
+        """扫描章节侧边栏。
+
+        返回 (带成就宝箱的章节行, 可见章节列表):
+        行为 (ExplorationLevel, (x, y)), 即章节名点击中心; 两列均按章节序升序。
+        要求调用前已截图且侧边栏展开。
+        """
+        named = self._scan_sidebar_named()
         if not named:
             return [], []
         matches = self.I_E_ACHIEVEMENT_CHEST.match_all(
@@ -878,9 +893,14 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
     def _sweep_achievement_done(self) -> bool:
         """判断章节成就是否已达成(要求当前处于困难选中态的详情页且已截图)。
 
-        成就未达成时详情页右下角有横幅「成就达成后可同时解锁普通难度成就奖励」;
-        横幅消失即已达成, 该章无需再清。
+        双判据: 成就未达成时探索按钮上挂「成就奖励」气泡(正向判据, 稳定);
+        普通难度成就未解锁的章节还会在底部显示横幅「成就达成后可同时解锁
+        普通难度成就奖励」。普通已通关的章节不显示该横幅, 旧逻辑单靠
+        「横幅消失=已达成」会把这类未达成章节误判成已达成直接跳过, 故改为
+        气泡或横幅任一在场即未达成, 两者都消失才跳过。
         """
+        if self.appear(self.I_E_ACHIEVEMENT_BUBBLE):
+            return False
         return self.O_E_ACHIEVEMENT_HINT.ocr(self.device.image) == (0, 0, 0, 0)
 
     def _sweep_one_chapter(self, level: ExplorationLevel, pos: tuple) -> str:
@@ -1103,12 +1123,24 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
         logger.warning('[探索] 未能确认未知式神标记, 保守按未发现处理')
         return True
 
+    def _discover_locate_row(self, level: ExplorationLevel) -> Optional[tuple]:
+        """按章节名在当前视口定位章节行, 返回点击坐标或 None。
+
+        发现妖怪模式不要求成就宝箱在场(多数章节成就已领完), 故不能用
+        只认宝箱行的 _sweep_locate_row。
+        """
+        for lv, pos in self._scan_sidebar_named():
+            if lv == level:
+                return pos
+        return None
+
     def discover_monsters_run(self) -> None:
         """发现妖怪模式入口: 前 18 章逐章重复清图直到未知式神消失。
 
-        进出章节后侧边栏停留在原位, 复用清扫的滚动/定位/进入方法
-        重新找行; 清图复用刷怪 FSM(_sweep_clear_map, 走完地图即算一次
-        清图, boss 胜利与否不影响发现判定); 连败与体力预检沿用清扫阈值。
+        进出章节后侧边栏停留在原位, 复用清扫的滚动/进入方法重新找行;
+        定位走 _discover_locate_row 按章节名找行, 不要求成就宝箱在场。
+        清图复用刷怪 FSM(_sweep_clear_map, 走完地图即算一次清图, boss
+        胜利与否不影响发现判定); 连败与体力预检沿用清扫阈值。
         """
         logger.hr('发现妖怪模式', 2)
         difficulty = self._config.exploration_config.discover_difficulty
@@ -1150,7 +1182,7 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
                     if not self._sweep_scroll_to_level(level):
                         logger.warning(f'[探索] {level.value} 未能滚动到位, 跳过')
                         break
-                    pos = self._sweep_locate_row(level)
+                    pos = self._discover_locate_row(level)
                     if pos is None:
                         logger.warning(f'[探索] {level.value} 未能定位章节行, 跳过')
                         break
