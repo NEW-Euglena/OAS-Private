@@ -6,6 +6,7 @@ import time
 import random
 from datetime import datetime, time
 from module.atom.click import RuleClick
+from module.base.timer import Timer
 from tasks.Component.GeneralBattle.general_battle import ExitMatcher, GeneralBattle
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_area_boss, page_shikigami_records, page_main
@@ -423,38 +424,36 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         return not self.appear(self.I_AB_GROUP_RANK_NONE)
         pass
 
+    def _switch_filter_category(self, selected_marker: RuleImage, category_click: RuleClick | None,
+                                category_name: str) -> None:
+        """筛选被意外收起时限次重开，入口和面板都不可见时也有总时限。"""
+        timeout = Timer(12).start()
+        attempts = 0
+        while not timeout.reached():
+            self.screenshot()
+            if self.appear(selected_marker):
+                return
+            if category_click is not None and self.appear(self.I_AB_FILTER_OPENED):
+                self.click(category_click, interval=1.5)
+                continue
+            if attempts < 3 and self.appear_then_click(self.I_FILTER, interval=3):
+                attempts += 1
+                logger.info(f'[地域鬼王] 打开筛选面板 {attempts}/3，目标为{category_name}')
+        logger.warning(f'[地域鬼王] 等待{category_name}超时，按失败间隔重试')
+        self.set_next_run(task='AreaBoss', success=False, finish=True)
+        raise TaskEnd('AreaBoss')
+
     def open_filter(self):
-        """打开筛选界面"""
-        logger.info("打开筛选")
-        self.ui_click(self.I_FILTER, self.I_AB_FILTER_OPENED, interval=3)
+        self._switch_filter_category(self.I_AB_FILTER_OPENED, None, '筛选面板')
 
     def switch_to_collect(self):
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_AB_FILTER_TITLE_COLLECTION):
-                break
-            if self.appear(self.I_AB_FILTER_OPENED):
-                self.click(self.C_AB_COLLECTION_BTN, 1.5)
-                continue
+        self._switch_filter_category(self.I_AB_FILTER_TITLE_COLLECTION, self.C_AB_COLLECTION_BTN, '收藏')
 
     def switch_to_famous(self):
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_AB_FILTER_TITLE_FAMOUS):
-                break
-            if self.appear(self.I_AB_FILTER_OPENED):
-                self.click(self.C_AB_FAMOUS_BTN, 1.5)
-                continue
+        self._switch_filter_category(self.I_AB_FILTER_TITLE_FAMOUS, self.C_AB_FAMOUS_BTN, '热门')
 
     def switch_to_reward(self):
-        self.open_filter()
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_AB_FILTER_TITLE_REWARD):
-                break
-            if self.appear(self.I_AB_FILTER_OPENED):
-                self.click(self.C_AB_REWARD_BTN, 1.5)
-                continue
+        self._switch_filter_category(self.I_AB_FILTER_TITLE_REWARD, self.C_AB_REWARD_BTN, '奖励')
 
     def check_common_chars(self, bossName, name):
         # 将两个字符串转为集合，去除重复的字符
