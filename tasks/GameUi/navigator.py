@@ -22,6 +22,7 @@ from module.base.timer import Timer
 from module.exception import GamePageUnknownError, GameNotRunningError
 from module.logger import logger
 from tasks.ActivityShikigami.assets import ActivityShikigamiAssets
+from tasks.BondlingFairyland.assets import BondlingFairylandAssets
 from tasks.GameUi.action import ActionSequence, ConditionalAction
 from tasks.GameUi.assets import GameUiAssets
 from tasks.GameUi.chess_battle import (
@@ -736,6 +737,15 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
         # 没有意义，交回 Restart 处理（登录流程会关掉弹窗）
         if self.device.app_lost_login():
             raise GameNotRunningError('客户端掉回登录态')
+        # 任务交接时式盘提示会挡住返回键，不能穿透弹窗点继续挑战或通用确认。
+        if self.appear(BondlingFairylandAssets.I_C_PLATE_LESS) and (
+                self.appear(BondlingFairylandAssets.I_BALL_FIRE) or self.appear(BondlingFairylandAssets.I_BALL_HELP)):
+            if self.navigator.unknown_close_history[-3:] == ['bondling_plate'] * 3:
+                return False
+            if self.click(BondlingFairylandAssets.I_C_PLATE_LESS, interval=1.5):
+                self._record_unknown_close_event('bondling_plate')
+                return True
+            return False
         for action in [*self.navigator.local_unknown_closers, *self.DEFAULT_UNKNOWN_CLOSERS]:
             action_name = self._action_name(action)
             # 若最后3次执行的都是该动作，则跳过该动作尝试其他动作

@@ -147,9 +147,9 @@
     "itemName": "c_plate_less",
     "imageName": "capture_c_plate_less.png",
     "roiFront": "434,402,177,64",
-    "roiBack": "434,402,177,64",
-    "method": "Template matching",
-    "threshold": 0.8,
+    "roiBack": "423,391,199,86",
+    "method": "Masked template matching",
+    "threshold": 0.85,
     "description": "结契盘较少"
   },
   {

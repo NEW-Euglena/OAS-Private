@@ -225,7 +225,6 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
                     if self.appear(self.I_GI_IN_ROOM):
                         return True
                     if self.appear_then_click(self.I_C_PLATE_LESS, interval=1):
-                        logger.info('棋盘不足,准备退出')
                         no_plate = True
                         return False
                     if click_count >= 6:
@@ -264,10 +263,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
                     return True
             
             if no_plate:
-                #  TODO 不知为何无法识别，但会自动切换页面，不用也行
-                #  if self.appear(self.I_C_PLATE_BUY):
-                #     self.click(random_click(ltrb=(True, False, False, False)), interval=1.2)
-                logger.info('棋盘不足，退出')
+                logger.info('[契灵之境] 百物式盘不足，停止组队结契')
                 return False
 
             self.check_and_invite(True)
@@ -566,10 +562,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
             match cong.bondling_config.user_status:
                 case UserStatus.ALONE:
                     if not self.run_alone():
-                        # TODO 不知为何无法识别，但会自动切换页面，不用也行
-                        # if self.appear(self.I_C_PLATE_BUY):
-                        #     self.click(random_click(ltrb=(True, False, False, False)), interval=1.2)
-                        logger.info('棋盘不足，退出')
+                        logger.info('[契灵之境] 百物式盘不足，停止单人结契')
                         return False
                     self.run_general_battle(battle_config, exit_matcher=self._solo_capture_can_exit)
                 case _:
@@ -709,11 +702,11 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
         click_count = 0
         while 1:
             self.screenshot()
-            if not self.appear(self.I_BALL_FIRE, threshold=0.7):
-                return True
-            # 盘子少于10个停止,略过具体数量防止ocr识别错误导致退出
+            # 提示框会遮住底层挑战按钮，优先点左侧获取式盘退出，不点继续挑战。
             if self.appear_then_click(self.I_C_PLATE_LESS, interval=1):
                 return False
+            if not self.appear(self.I_BALL_FIRE, threshold=0.7):
+                return True
             if self.appear_then_click(self.I_BALL_FIRE, interval=1):
                 click_count += 1
                 continue
