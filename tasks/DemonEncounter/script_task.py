@@ -291,14 +291,15 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         # 先点四次
         ocr_timer = Timer(0.8)
         ocr_timer.start()
-        while 1:
+        deadline = time.monotonic() + 30
+        while time.monotonic() < deadline:
             self.screenshot()
             if not ocr_timer.reached():
                 continue
             else:
                 ocr_timer.reset()
             cu, re, total = self.O_DE_COUNTER.ocr(self.device.image)
-            if cu + re != total:
+            if total != 4 or cu + re != total or min(cu, re) < 0:
                 logger.warning('[逢魔] 灯笼计数识别异常')
                 continue
             if cu == 0 and re == 4:
@@ -306,12 +307,19 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
             if self.appear_then_click(self.I_DE_FIND, interval=2.5):
                 continue
+        else:
+            logger.warning('[逢魔] 30 秒内未确认灯笼计数，跳过灯笼')
+            self._confirm_lantern_map()
+            return
         logger.info('[逢魔] 灯笼计数识别成功')
         # 然后领取红色达摩
         self.screenshot()
         if not self.appear(self.I_DE_AWARD):
             self.ui_get_reward(self.I_DE_RED_DHARMA)
-        self.wait_until_appear(self.I_DE_AWARD)
+        if not self.wait_until_appear(self.I_DE_AWARD, wait_time=5):
+            logger.warning('[逢魔] 未确认达摩奖励状态，跳过灯笼')
+            self._confirm_lantern_map()
+            return
         # 然后到四个灯笼
         match_click = {
             1: self.C_DE_1,
@@ -339,6 +347,36 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                 case LanternClass.BOSS:
                     self._boss(match_click[i])
             time.sleep(1)
+            self._confirm_lantern_map()
+
+    def _confirm_lantern_map(self):
+        """复查事件结束后的画面，防止迟到的弹窗挡住下一个灯笼或首领入口。"""
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if self.appear(self.I_JADE_50):
+                self.click(self.I_DE_FIND, interval=1)
+            elif self.appear(self.I_LETTER_CLOSE):
+                self.appear_then_click(self.I_LETTER_CLOSE, interval=1)
+            elif self.appear(self.I_DE_LOCATION) and not any(self.appear(rule) for rule in (
+                    self.I_DE_SMALL_FIRE, self.I_DE_REALM_FIRE, self.I_BOSS_FIRE, self.I_BOSS_KILLED)):
+                return
+            time.sleep(0.2)
+        logger.warning('[逢魔] 未能确认已回到地图，停止本轮点击并按失败间隔重试')
+        self.set_next_run(task='DemonEncounter', success=False, finish=True, server=False)
+        raise TaskEnd('DemonEncounter')
+
+    def _enter_lantern_event(self, target_click, predicate, event_name):
+        """每个灯笼只点一次，在新截图中确认进入对应事件。"""
+        self.click(target_click, interval=0)
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            self.screenshot()
+            if predicate():
+                return True
+            time.sleep(0.2)
+        logger.warning(f'[逢魔] 5 秒内未进入{event_name}，跳过当前灯笼')
+        return False
 
     def check_lantern(self, index: int = 1):
         """
@@ -374,7 +412,10 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
         # 开始判断
         self.screenshot()
-        if self.appear(target_box):
+        if self.appear(target_empty):
+            logger.info(f'[逢魔] 灯笼 {index} 为空')
+            return LanternClass.EMPTY
+        elif self.appear(target_box):
             logger.info(f'[逢魔] 灯笼 {index} 是逢魔宝箱')
             return LanternClass.BOX
         elif self.appear(target_letter):
@@ -386,9 +427,6 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         elif self.appear(target_realm):
             logger.info(f'[逢魔] 灯笼 {index} 是结界')
             return LanternClass.REALM
-        elif self.appear(target_empty):
-            logger.info(f'[逢魔] 灯笼 {index} 为空')
-            return LanternClass.EMPTY
         elif self.appear(target_find_boss):
             logger.info(f'[逢魔] 灯笼 {index} 是首领')
             return LanternClass.BOSS
@@ -399,26 +437,25 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
     def _box(self, target_click):
         box_buy_config = self.config.demon_encounter.box_buy_config
-        while 1:
+        if not self._enter_lantern_event(target_click, lambda: self.appear(self.I_JADE_50), '宝箱'):
+            return
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear(self.I_JADE_50):
+            if not self.appear(self.I_JADE_50):
                 break
-            if self.click(target_click, interval=1):
-                continue
-        while 1:
-            self.screenshot()
             if not self.appear(self.I_MYSTERY_AMULET) and not (box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI)):
                 if self.appear_then_click(self.I_DE_FIND, interval=2.5):
                     break
             # 默认购买蓝票
             if self.appear(self.I_MYSTERY_AMULET):
                 logger.info('[逢魔] 花费 50 勾玉购买蓝票')
-                self.click(self.I_JADE_50)
+                self.click(self.I_JADE_50, interval=1)
                 continue
             # 可选购买体力
             if box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI):
                 logger.info('[逢魔] 花费 50 勾玉购买 100 体力')
-                self.click(self.I_JADE_50)
+                self.click(self.I_JADE_50, interval=1)
                 continue
         # 跳过购买后必须确认弹窗已关闭, 残留弹窗会挡住后面的逢魔极/集结入口
         self._close_box_popup()
@@ -465,22 +502,19 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             logger.info(f'[逢魔] 题目: {question}, 答案: {index}')
             return click_match[index]
 
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_LETTER_CLOSE):
-                break
-            if self.click(target_click, interval=1):
-                continue
+        if not self._enter_lantern_event(target_click, lambda: self.appear(self.I_LETTER_CLOSE), '密信'):
+            return
         logger.info('[逢魔] 开始逢魔密信答题')
         for i in range(1, 4):
             # 还未测试题库无法识别的情况
             logger.hr(f'答题 {i}', 3)
             answer_click = answer()
-            while 1:
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
                 self.screenshot()
                 if self.ui_reward_appear_click():
                     time.sleep(0.5)
-                    while 1:
+                    while time.monotonic() < deadline:
                         self.screenshot()
                         # 等待动画结束
                         if not self.appear(self.I_UI_REWARD, threshold=0.6):
@@ -489,6 +523,9 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                         # 一直点击
                         if self.ui_reward_appear_click():
                             continue
+                    else:
+                        logger.warning('[逢魔] 密信奖励弹窗未消失，停止答题')
+                        return
                     break
                 # 如果没有出现红色关闭按钮，说明答题结束
                 if not self.appear(self.I_LETTER_CLOSE):
@@ -502,43 +539,30 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
                 # 一直点击
                 self.click(answer_click, interval=1.5)
+            else:
+                logger.warning('[逢魔] 密信作答超时，停止答题')
+                return
             time.sleep(0.5)
 
     def _battle(self, target_click):
-        while 1:
-            self.screenshot()
-            if not self.appear(self.I_DE_LOCATION):
-                logger.info('[逢魔] 开始战斗')
-                break
-            if self.appear(self.I_DE_SMALL_FIRE):
-                # 小鬼王
-                logger.info('[逢魔] 小鬼王')
-                while 1:
-                    self.screenshot()
-                    if not self.appear(self.I_DE_SMALL_FIRE):
-                        break
-                    if self.appear_then_click(self.I_DE_SMALL_FIRE, interval=1):
-                        continue
-                break
-
-            if self.click(target_click, interval=1):
-                continue
-        self.current_count = 0
-        if self.run_general_battle():
-            logger.info('[逢魔] 战斗结束')
+        self._lantern_battle(target_click, self.I_DE_SMALL_FIRE, '战斗', 1)
 
     def _realm(self, target_click):
-        # 结界
-        while 1:
-            self.screenshot()
-            if not self.appear(self.I_DE_LOCATION):
-                logger.info('[逢魔] 开始战斗')
-                break
-            if self.appear_then_click(self.I_DE_REALM_FIRE, interval=0.7):
-                continue
+        self._lantern_battle(target_click, self.I_DE_REALM_FIRE, '结界', 0.7)
 
-            if self.click(target_click, interval=1):
-                continue
+    def _lantern_battle(self, target_click, fire, event_name, interval):
+        # 过场黑屏也会丢失地图标志，需看到挑战按钮或战斗画面才能进入后续流程。
+        if not self._enter_lantern_event(
+                target_click, lambda: self.appear(fire) or self.is_in_battle(False), event_name):
+            return
+        deadline = time.monotonic() + 10
+        while not self.is_in_battle(False):
+            if time.monotonic() >= deadline:
+                logger.warning(f'[逢魔] {event_name}挑战未能进入战斗，停止点击')
+                return
+            self.appear_then_click(fire, interval=interval)
+            time.sleep(0.2)
+            self.screenshot()
         self.current_count = 0
         if self.run_general_battle():
             logger.info('[逢魔] 战斗结束')
@@ -549,18 +573,14 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
     def _boss(self, target_click):
         # 运气爆表，点灯笼出现大鬼王
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_BOSS_KILLED):
-                # 这个大鬼王已经击败
-                logger.warning('[逢魔] 首领已被击败')
-                self.ui_click_until_disappear(self.I_UI_BACK_RED)
-                break
-            if self.appear(self.I_BOSS_FIRE):
-                self.execute_boss()
-                break
-            if self.click(target_click, interval=2.3):
-                continue
+        if not self._enter_lantern_event(
+                target_click, lambda: self.appear(self.I_BOSS_KILLED) or self.appear(self.I_BOSS_FIRE), '首领'):
+            return
+        if self.appear(self.I_BOSS_KILLED):
+            logger.warning('[逢魔] 首领已被击败')
+            self.ui_click_until_disappear(self.I_UI_BACK_RED, timeout=5)
+        else:
+            self.execute_boss()
 
     def check_time(self):
         """
