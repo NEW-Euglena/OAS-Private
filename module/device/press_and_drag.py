@@ -73,6 +73,11 @@ def press_and_drag(
             swipe_duration=swipe_duration,
             release_duration=release_duration,
         )
+    elif method == 'window_message' and getattr(device, 'is_desktop_window', False):
+        p1, p2 = _randomized_points(p1, p2, point_random)
+        device.press_and_drag_window_message(
+            p1, _motion_steps(p1, p2, swipe_duration), hold_duration, release_duration,
+        )
     else:
         logger.warning(
             f'Control method {method} cannot hold before moving; '

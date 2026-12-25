@@ -442,6 +442,26 @@ class Window(Handle):
         SendMessage(hwnd, WM_CAPTURECHANGED, 0, 0)
         self._desktop_cursor = (int(endPos[0]), int(endPos[1]))
 
+    def press_and_drag_window_message(self, start, steps, hold_duration, release_duration) -> None:
+        """桌面端先悬停再按住拖动，使用最后投递成功的坐标抬起鼠标。"""
+        self.desktop_window_restore_if_minimized()
+        hwnd = self.root_handle_num
+        self.move_desktop_window_message(*start)
+        last = MAKELONG(*self.desktop_message_coord(*start))
+        PostMessage(hwnd, WM_LBUTTONDOWN, MK_LBUTTON, last)
+        try:
+            time.sleep(hold_duration)
+            for point, wait in steps:
+                position = MAKELONG(*self.desktop_message_coord(*point))
+                PostMessage(hwnd, WM_MOUSEMOVE, MK_LBUTTON, position)
+                last = position
+                self._desktop_cursor = tuple(point)
+                time.sleep(wait)
+            time.sleep(release_duration)
+        finally:
+            PostMessage(hwnd, WM_LBUTTONUP, 0, last)
+            SendMessage(hwnd, WM_CAPTURECHANGED, 0, 0)
+
     def swipe_vector_window_message2(self, startPos: list, endPos: list) -> None:
         """
         后台滑动, 直线滑动
