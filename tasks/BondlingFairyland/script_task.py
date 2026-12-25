@@ -34,6 +34,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
 
     last_plate_count: int = None  # 上一次识别到的契灵盘子数量
     plate_interval: int = None  # 契灵盘子数量间隔(一般为1)
+    _bondling_peer = ''
 
     def _exit_matcher(self) -> ExitMatcher | None:
         return any_of(self.I_BALL_FIRE, self.I_CHECK_BONDLING_FAIRYLAND, self.I_GI_EMOJI_1, self.I_GI_EMOJI_2)
@@ -122,6 +123,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
 
     def run(self):
         cong = self.config.bondling_fairyland
+        self._begin_bondling_completion_phase()
 
         if cong.bondling_config.check_enable:
             logger.hr('第一步, 检查契忆数量', 2)
@@ -134,6 +136,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
                 cu = int(str(cu)[1:])
             if cu >= MAX_COUNT:
                 logger.info(f'契忆数量: {cu} 大于 {MAX_COUNT}')
+                self._notify_bondling_completion('memory_limit_reached')
                 self.goto_page(page_main)
                 self.set_next_run(task='BondlingFairyland', finish=True, success=True)
                 raise TaskEnd
@@ -179,12 +182,40 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
         logger.info('[契灵之境] 不公开已确认，点击创建队伍')
         return self.create_ensure(ensure_rules=[self.I_CREATE_TEAM])
 
+    def _begin_bondling_completion_phase(self):
+        """沿用调度器已验证的配对，切御魂、选契灵期间收到的通知也属于本轮。"""
+        self._bondling_peer = ''
+        role = self.config.bondling_fairyland.bondling_config.user_status
+        runtime = getattr(self.config, 'cooperation_runtime', None)
+        if runtime is None or role not in (UserStatus.LEADER, UserStatus.MEMBER):
+            return
+        self._bondling_peer = runtime.peers.get('BondlingFairyland', '')
+        if self._bondling_peer:
+            self._bondling_completion_since = runtime.begin_completion_phase('BondlingFairyland', self._bondling_peer)
+
+    def _notify_bondling_completion(self, reason):
+        """仅队长向本轮协同队员发结束通知，普通组队仍使用原邀请流程。"""
+        if not self._bondling_peer or self.config.bondling_fairyland.bondling_config.user_status != UserStatus.LEADER:
+            return False
+        self.config.cooperation_runtime.notify_task_completion('BondlingFairyland', self._bondling_peer, reason)
+        return True
+
+    def _bondling_peer_finished(self):
+        if not self._bondling_peer:
+            return False
+        reason = self.config.cooperation_runtime.peer_task_completion(
+            'BondlingFairyland', self._bondling_peer, self._bondling_completion_since)
+        if reason:
+            logger.info(f'[契灵之境] 队长已结束本轮任务，队员收尾退出：{reason}')
+        return bool(reason)
+
     def run_leader(self):
         """  点击 求援， 组队模式  """
         logger.hr('[契灵之境] 开始队长流程', 2)
         success = True
         is_first = True
         no_plate = False
+        completion_reason = 'invite_failed'
         while 1:
             def create_bond_team():
                 nonlocal no_plate
@@ -243,16 +274,14 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
 
             if self.current_count >= self.limit_count:
                 if self.appear(self.I_GI_IN_ROOM):
-                    # 次数达到也要邀请好友进房间,然后退出,不然队员无法判断是否完成契灵,出现异常
-                    self.invite_friends(self.config.bondling_fairyland.invite_config)
-                    # 等待三秒让队员进房间,避免队员没进房间出现异常
-                    sleep(3)
+                    completion_reason = 'count_limit_reached'
                     logger.info(f'契灵次数:{self.current_count}已完成,退出')
                     break
 
             if datetime.now() - self.start_time >= self.limit_time:
                 if self.appear(self.I_GI_IN_ROOM):
                     logger.info('[契灵之境] 达到时间限制，退出')
+                    completion_reason = 'time_limit_reached'
                     break
 
             if self.appear(self.I_GI_IN_ROOM):
@@ -277,6 +306,11 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
                         is_first = False
                         success = self.run_general_battle(self.config.bondling_fairyland.battle_config)
                         continue
+        notified = self._notify_bondling_completion(completion_reason)
+        if not notified and completion_reason == 'count_limit_reached':
+            # 非协同队员仍需通过最后一次邀请和房间解散感知任务结束。
+            self.invite_friends(self.config.bondling_fairyland.invite_config)
+            sleep(3)
         # 当结束或者是失败退出循环的时候只有两个UI的可能，在房间或者是在组队界面
         # 如果在房间就退出
         if self.exit_room():
@@ -298,29 +332,27 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
         logger.hr('[契灵之境] 开始队员流程', 2)
         # 开始等待队长拉人
         wait_time = self.config.bondling_fairyland.invite_config.wait_time
-        wait_timer = Timer(wait_time.minute * 60)
+        wait_timer = Timer(wait_time.minute * 60 + wait_time.second)
         wait_timer.start()
-        success = True
 
         # 进入战斗流程
         self.device.stuck_record_add('BATTLE_STATUS_S')
 
         while 1:
-
             self.screenshot()
 
+            if self._bondling_peer_finished():
+                break
             if wait_timer.reached():
                 logger.info(f"队员等待超时:{wait_timer.current()}, 退出")
                 break
 
-            # if self.current_count >= self.limit_count:
-            #     logger.info('Orochi count limit out')
-            #     breakpush_n
             if datetime.now() - self.start_time >= self.limit_time:
                 logger.info('[契灵之境] 达到时间限制，退出')
                 break
 
-            if self.check_then_accept():
+            # 邀请弹窗消失后可能一直等不到房间，定期回到外层读取结束通知。
+            if self.check_then_accept(timeout=3 if self._bondling_peer else None):
                 continue
 
             if self.is_in_room(False):
@@ -345,8 +377,9 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
 
         while 1:
             # 有一种情况是本来要退出的，但是队长邀请了进入的战斗的加载界面
+            self.screenshot()
             if self.appear(self.I_CHECK_MAIN) or self.appear(self.I_CHECK_EXPLORATION) or self.appear(
-                    self.I_BALL_AREA) or self.appear(self.I_BALL_HELP):
+                    self.I_BALL_AREA) or self.appear(self.I_BALL_HELP) or self.appear(self.I_CHECK_BONDLING_FAIRYLAND):
                 break
             # 如果可能在房间就退出
             if self.exit_room():
@@ -371,6 +404,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
         idx = BondlingClass.get_index(bondling_config.bondling_stone_class)
         current_ball_index = idx if idx is not None else 1
         capture_setting_checked = False
+        completion_reason = 'leader_stopped'
         while 1:
             if not self.in_search_ui(screenshot=True):
                 self.goto_page(page_bondling_fairyland)
@@ -389,6 +423,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
                             break  # 时间到了或次数到了直接退出
                     else:
                         logger.info('[契灵之境] 没有鸣契石，退出')
+                        completion_reason = 'no_bondling_available'
                         break
                 # 检查结契设置
                 if not capture_setting_checked:
@@ -402,11 +437,14 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
                         break
                 except BondlingNumberMax:
                     logger.error('[契灵之境] 契忆数量已达上限，退出')
+                    completion_reason = 'memory_limit_reached'
                     break
             else:
                 # 否则就是模式1
                 break
 
+        # 单次捕捉结束可能还要切换契灵，只有真正退出选取循环才通知队员。
+        self._notify_bondling_completion(completion_reason)
         logger.info('[契灵之境] 任务完成')
         self.goto_page(page_main)
         self.set_next_run(task='BondlingFairyland', finish=True, success=True)
@@ -701,6 +739,9 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
         success = True
         while 1:
             self.screenshot()
+            if self._bondling_peer_finished():
+                success = False
+                break
 
             # 如果自己在探索界面或者是庭院，那就是房间已经被销毁了
             if self.appear(self.I_CHECK_MAIN) or self.appear(self.I_CHECK_EXPLORATION) or self.appear(
