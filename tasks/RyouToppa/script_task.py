@@ -12,6 +12,7 @@ from tasks.Component.config_base import ConfigBase, Time
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_realm_raid, page_main, page_kekkai_toppa, page_shikigami_records
 from tasks.RealmRaid.assets import RealmRaidAssets
+from tasks.GlobalGame.assets import GlobalGameAssets
 
 from module.logger import logger
 from module.exception import TaskEnd
@@ -75,6 +76,7 @@ def random_delay(min_value: float = 1.0, max_value: float = 2.0, decimal: int = 
 
 class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
     medal_grid: ImageGrid = None
+    consecutive_entry_failures = 0
 
     def run(self):
         """
@@ -154,6 +156,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         # 开始突破
         # --------------------------------------------------------------------------------------------------------------
         area_index = 0
+        self.consecutive_entry_failures = 0
         success = True
         while 1:
             # 设置长任务标志,用来寻找寮突可进攻的目标
@@ -172,6 +175,12 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
             res = self.attack_area(area_index)
             # 如果战斗失败或区域不可用，则弹出当前区域索引，开始进攻下一个
             if not res:
+                self.screenshot()
+                if not self.match_page_once(page_kekkai_toppa):
+                    logger.warning('[寮突破] 切区前已离开寮突界面，重新定位')
+                    self.goto_page(page_kekkai_toppa, skip_first_screenshot=False)
+                    area_index = 0
+                    continue
                 area_index += 1
                 if area_index >= len(area_map):
                     logger.warning('[寮突破] 所有区域均不可用，将刷新区域缓存')
@@ -288,26 +297,76 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, RyouToppaAssets):
         if self.config.ryou_toppa.raid_config.random_delay:
             delay = random_delay()
             time.sleep(delay)
-        rcl = area_map[index].get("rule_click")
-        # 塔塔开！
-        click_failure_count = 0
+        area = area_map[index]['rule_click']
+        popup_failures = battle_failures = 0
+        popup_wait = battle_wait = None
+        timeout = Timer(25).start()
         self.device.click_record_clear()
+        while not timeout.reached():
+            self.screenshot()
+            if self.is_in_battle(False):
+                return self._run_area_battle(index)
+
+            # 点击挑战后只等待开战，不在加载时重复点挑战或点下面的卡片。
+            if battle_wait is not None:
+                if not battle_wait.reached():
+                    continue
+                battle_wait = None
+                battle_failures += 1
+                logger.warning(f'[寮突破] 区域 {index + 1} 未进入战斗 {battle_failures}/2')
+                if battle_failures >= 2:
+                    break
+
+            if self.appear(RealmRaidAssets.I_FIRE, threshold=0.8):
+                popup_wait = None
+                if self.click(RealmRaidAssets.I_FIRE, interval=2):
+                    battle_wait = Timer(5).start()
+                continue
+
+            if popup_wait is not None:
+                if not popup_wait.reached():
+                    continue
+                popup_wait = None
+                popup_failures += 1
+                logger.warning(f'[寮突破] 区域 {index + 1} 未出现挑战面板 {popup_failures}/2')
+                if popup_failures >= 2:
+                    break
+            if self.match_page_once(page_kekkai_toppa) and self.click(area, interval=5):
+                time.sleep(random.uniform(0, 0.3))
+                popup_wait = Timer(3).start()
+
+        if self._dismiss_area_challenge():
+            return self._run_area_battle(index)
+        self.consecutive_entry_failures += 1
+        if self.consecutive_entry_failures >= 3:
+            self._retry_toppa_later('连续三个区域无法进入战斗')
+        return False
+
+    def _run_area_battle(self, index):
+        self.consecutive_entry_failures = 0
+        logger.info(f'[寮突破] 开始进攻区域 {index + 1}')
+        return self.run_general_battle(config=self.config.ryou_toppa.general_battle_config)
+
+    def _dismiss_area_challenge(self) -> bool:
+        """换区前只在挑战浮窗仍可见时点空白，迟到的战斗交回正常流程。"""
+        closed = False
+        timeout = Timer(3).start()
         while True:
             self.screenshot()
             if self.is_in_battle(False):
-                logger.info("[寮突破] 开始进攻区域 [%s]" % str(index + 1))
-                return self.run_general_battle(config=self.config.ryou_toppa.general_battle_config)
-            if click_failure_count >= 5:
-                logger.warning("[寮突破] 点击失败，请检查点击位置")
+                return True
+            if not self.appear(RealmRaidAssets.I_FIRE, threshold=0.8):
                 return False
-            if self.appear_then_click(RealmRaidAssets.I_FIRE, interval=2, threshold=0.8):
-                click_failure_count += 1
-                continue
-            if self.click(rcl, interval=5):
-                # https://github.com/runhey/OnmyojiAutoScript/issues/1748
-                time.sleep(random.uniform(0, 0.3))
-                click_failure_count += 1
-                continue
+            if timeout.reached():
+                self._retry_toppa_later('挑战面板未关闭，停止切区')
+            if not closed:
+                self.click(GlobalGameAssets.C_BLANK_CLOSE)
+                closed = True
+
+    def _retry_toppa_later(self, reason: str):
+        logger.warning(f'[寮突破] {reason}，按失败间隔重试')
+        self.set_next_run(task='RyouToppa', finish=True, server=True, success=False)
+        raise TaskEnd('RyouToppa')
 
 
 if __name__ == "__main__":
