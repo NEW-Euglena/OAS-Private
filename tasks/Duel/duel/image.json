@@ -196,5 +196,14 @@
     "method": "Template matching",
     "threshold": 0.8,
     "description": "小白弹窗"
+  },
+  {
+    "itemName": "ban_ensure",
+    "imageName": "duel_ban_ensure.png",
+    "roiFront": "1123,578,111,46",
+    "roiBack": "1123,578,111,46",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "已禁选"
   }
 ]

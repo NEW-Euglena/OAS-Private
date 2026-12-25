@@ -34,5 +34,50 @@
     "method": "Default",
     "keyword": "",
     "description": "被办式神名称"
+  },
+  {
+    "itemName": "d_name_5",
+    "roiFront": "78,97,113,32",
+    "roiBack": "78,97,113,32",
+    "mode": "Single",
+    "method": "Default",
+    "keyword": "",
+    "description": "式神名称5"
+  },
+  {
+    "itemName": "d_name_4",
+    "roiFront": "148,97,112,25",
+    "roiBack": "148,97,112,25",
+    "mode": "Single",
+    "method": "Default",
+    "keyword": "",
+    "description": "式神名称4"
+  },
+  {
+    "itemName": "d_name_3",
+    "roiFront": "220,97,112,25",
+    "roiBack": "220,97,112,25",
+    "mode": "Single",
+    "method": "Default",
+    "keyword": "",
+    "description": "式神名称3"
+  },
+  {
+    "itemName": "d_name_2",
+    "roiFront": "292,97,112,25",
+    "roiBack": "292,97,112,25",
+    "mode": "Single",
+    "method": "Default",
+    "keyword": "",
+    "description": "式神名称2"
+  },
+  {
+    "itemName": "d_name_1",
+    "roiFront": "364,97,112,25",
+    "roiBack": "364,97,112,25",
+    "mode": "Single",
+    "method": "Default",
+    "keyword": "",
+    "description": "式神名称1"
   }
 ]

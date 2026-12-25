@@ -153,37 +153,102 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
                 self.reset_device('PREPARE_BEFORE_BATTLE')
                 armed = True
 
+    @staticmethod
+    def _ban_slots(value: str) -> list[tuple[int, str]]:
+        parts = ''.join(value.split()).replace('，', ',').split(',')
+        if len(parts) == 1:
+            return [(5, parts[0])] if parts[0] else []
+        if len(parts) == 2 and parts[0] in ('1', '2', '3', '4', '5') and parts[1]:
+            return [(int(parts[0]), parts[1])]
+        if len(parts) == 5 and all(parts):
+            return list(enumerate(parts, 1))
+        logger.warning('[斗技] 禁选核对格式无效，跳过本局核对')
+        return []
+
+    @staticmethod
+    def _ban_name_matches(expected: str, current: str) -> bool:
+        # 编辑距离按较长名称归一化，短名字不能仅因一字相同就判为同一式神。
+        if not expected or not current:
+            return False
+        previous = list(range(len(current) + 1))
+        for i, left in enumerate(expected, 1):
+            row = [i]
+            for j, right in enumerate(current, 1):
+                row.append(min(previous[j] + 1, row[j - 1] + 1, previous[j - 1] + (left != right)))
+            previous = row
+        similarity = 1 - previous[-1] / max(len(expected), len(current))
+        return similarity >= (0.75 if len(expected) <= 2 else 0.65)
+
+    def check_celeb_shikigami_banned(self) -> bool:
+        """在选人阶段逐位核对。空读、过场和单帧差异均不足以触发退战。"""
+        timeout = Timer(12).start()
+        for position, expected in self._ban_slots(self.conf.duel_celeb_config.ban_name):
+            button = getattr(self, f'C_DUEL_CLICK_{position}')
+            name_rule = getattr(self, f'O_D_NAME_{position}')
+            mismatch = None
+            for _ in range(3):
+                if timeout.reached() or not self.appear(self.I_D_WORD_BATTLE):
+                    return False
+                self.click(button)
+                sleep(0.8)
+                self.screenshot()
+                if (timeout.reached() or self.is_in_real_battle(False) or self.is_battle_end()
+                        or not self.appear(self.I_D_WORD_BATTLE)):
+                    return False
+                name = ''.join(str(name_rule.ocr(self.device.image) or '').split())
+                if not name:
+                    mismatch = None
+                    continue
+                if self._ban_name_matches(expected, name):
+                    break
+                if mismatch == name:
+                    logger.warning(f'[斗技] 第 {position} 手两次识别为 {name}，与 {expected} 不符')
+                    return True
+                mismatch = name
+            else:
+                logger.warning(f'[斗技] 第 {position} 手无法稳定识别，跳过该位置')
+        return False
+
     def battle_prepare(self):
         """选式神准备斗技阶段"""
         logger.hr('斗技准备阶段')
         not_in_prepare_cnt, max_retry = 0, 3
+        ban_confirmed = checked = False
+        ban_attempts = 0
+        selection_timer = Timer(30)
         while True:
             if not_in_prepare_cnt >= max_retry:  # max_retry次识别不到任何阶段元素(准备,战斗,结算), 退出
                 break
             self.screenshot()
             if self.is_battle_end() or self.is_in_real_battle():  # 战斗已经结束或已经开始战斗
                 break
-            if not self.is_in_battle_prepare():  # 一般不会出现这种情况(不在准备,战斗,结束界面), 但是处理一下
+            # 优先认已禁选，避免“禁选”模板与已确认按钮重叠时重复点击。
+            if not checked and not ban_confirmed and self.appear(self.I_BAN_ENSURE):
+                self.is_celeb = ban_confirmed = True
+            if not checked and not ban_confirmed and self.appear(self.I_BAN):
+                self.is_celeb = True
+                if ban_attempts < 3 and self.appear_then_click(self.I_BAN, interval=1.2):
+                    ban_attempts += 1
+            if self.is_celeb and not checked:
+                if not selection_timer.started():
+                    selection_timer.start()
+                if self.appear(self.I_D_WORD_BATTLE) and not self.appear(self.I_D_CHECK_BAN):
+                    checked = True
+                    if self.check_celeb_shikigami_banned():
+                        self.duel_exit_battle()
+                        return
+                    continue
+                if not selection_timer.reached():
+                    sleep(0.5)
+                    continue
+                logger.warning('[斗技] 等待选人阶段超时，交回战斗等待流程')
+                return
+
+            if not self.is_in_battle_prepare():
                 not_in_prepare_cnt += 1
                 sleep(random.uniform(1.2, 2.4))
                 continue
             not_in_prepare_cnt = 0
-            # 再次检查是否是名仕(若斗技主界面识别名仕失效的话)
-            if self.appear_then_click(self.I_BAN, interval=1.2):
-                self.is_celeb = True
-                continue
-            # 名仕不开启自动上阵, 根据最后一个式神的名字是否改变来检查自己式神是否被ban
-            if not self.appear(self.I_D_CHECK_BAN, interval=0.8) and self.is_celeb:
-                ocr_name = self.O_D_BAN_NAME.ocr(self.device.image)
-                shikigami_banned = ocr_name != '' and not any(
-                    char in ocr_name for char in self.conf.duel_celeb_config.ban_name)
-                logger.info(f'检查己方式神是否被禁用:{shikigami_banned}')
-                if shikigami_banned:
-                    self.duel_exit_battle()
-                    continue
-                self.click(self.C_DUEL_CLICK_5, interval=random.uniform(0.7, 1.4))
-                sleep(random.uniform(1.5, 3))  # 降低点击频率和ocr识别频率
-                continue
             # 点击自动上阵或准备
             if self.appear_then_click(self.I_D_AUTO_ENTRY, interval=1.2) or \
                     self.appear_then_click(self.I_D_PREPARE, interval=1.2):
