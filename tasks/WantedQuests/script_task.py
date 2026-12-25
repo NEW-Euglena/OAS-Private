@@ -1,6 +1,7 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+import re
 from datetime import timedelta, time, datetime
 from time import sleep
 
@@ -37,6 +38,8 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     wq_current_row: Optional[tuple] = None
     # find_wq() 的附带结果: 本次是否为"候选全被跳过"(即可见悬赏全是不支持的类型)
     wq_skipped_only: bool = False
+    WQ_LIST_MAX_SCROLLS = 4
+    WQ_LIST_EDGE_MARGIN = 80
 
     def run(self):
         con = self.config.model.wanted_quests
@@ -44,7 +47,6 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         self.wq_current_row = None
         unwanted_boss_names = con.wanted_quests_config.unwanted_boss_names
         if unwanted_boss_names is not None and unwanted_boss_names != '':
-            import re
             self.unwanted_boss_name_list = re.split(r"[，,]", unwanted_boss_names)
 
         # 自动换御魂
@@ -68,6 +70,7 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             raise TaskEnd('WantedQuests')
 
         error_count = 0
+        reward_attempts = 0
         # 连续多少轮"可见悬赏全是不支持的", 用于正常收尾而不是报错退出
         unsupported_rounds = 0
         while 1:
@@ -75,19 +78,20 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             if not self.is_wq_remained():
                 logger.info("[悬赏] 没有剩余悬赏任务")
                 break
-            if self.appear(self.I_WQ_BOX):
-                logger.info("[悬赏] 领取奖励")
-                self.ui_get_reward(self.I_WQ_BOX)
+            reward = next((r for r in (self.I_WQ_BOX, self.I_E_REWARD_BOX_BIG) if self.appear(r)), None)
+            if reward is not None:
+                if reward_attempts >= 3:
+                    self._retry_wq_later('奖励入口连续出现，停止重复领取')
+                reward_attempts += 1
+                self.ui_get_reward(reward, click_interval=2)
                 continue
-            if self.appear(self.I_E_REWARD_BOX_BIG):
-                logger.info("[悬赏] 领取宝箱")
-                self.ui_get_reward(self.I_E_REWARD_BOX_BIG)
-                continue
-            if error_count > 3:
-                logger.warning('[悬赏] 失败次数过多，退出')
-                break
-            cu, re, total, self.O_WQ_TEXT_ALL.area = self.find_wq(self.device.image)
-            if re == -1:
+            reward_attempts = 0
+            cu, valid, total, self.O_WQ_TEXT_ALL.area = self.find_wq(
+                self.device.image, allow_edge_fallback=error_count >= self.WQ_LIST_MAX_SCROLLS)
+            if valid == -1:
+                if error_count >= self.WQ_LIST_MAX_SCROLLS:
+                    logger.warning('[悬赏] 翻页后仍无有效卡片，退出')
+                    break
                 if self.wq_skipped_only:
                     unsupported_rounds += 1
                     if unsupported_rounds >= 3:
@@ -213,32 +217,43 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             next_run_datetime = next_run_datetime + time_delta
         self.set_next_run(task='WantedQuests', target=next_run_datetime)
 
-    def pre_work(self):
-        """
-        前置工作，
-        :return:
-        """
-        self.goto_page(page_main)
+    def _retry_wq_later(self, reason: str):
+        logger.warning(f'[悬赏] {reason}，按失败间隔重试')
+        self.set_next_run(task='WantedQuests', success=False, finish=True)
+        raise TaskEnd('WantedQuests')
+
+    def _open_wq_panel(self, cooperation_only: bool) -> bool:
+        # 即使从未出现红叉，或反复点到庭院入口，也必须能退出。
+        timeout = Timer(15).start()
         done_timer = Timer(5)
-        while 1:
+        while not timeout.reached():
             self.screenshot()
             if self.appear(self.I_TRACE_DISABLE):
-                break
-            if self.appear_then_click(self.I_WQ_SEAL, interval=1):
+                return True
+            if self.appear(self.I_TRACE_ENABLE):
+                if cooperation_only:
+                    return True
+                self.appear_then_click(self.I_TRACE_ENABLE, interval=1)
                 continue
-            if self.appear_then_click(self.I_WQ_DONE, interval=1):
-                continue
-            if self.appear_then_click(self.I_TRACE_ENABLE, interval=1):
-                continue
-            if self.special_main and self.click(self.C_SPECIAL_MAIN, interval=3):
-                logger.info('[悬赏] 点击特殊庭院左侧以找到悬赏封印')
-                continue
-            if self.appear(self.I_UI_BACK_RED):
-                if not done_timer.started():
-                    done_timer.start()
+            if self.appear(self.I_UI_BACK_RED) and not done_timer.started():
+                done_timer.start()
             if done_timer.started() and done_timer.reached():
                 self.ui_click_until_disappear(self.I_UI_BACK_RED)
                 return False
+            # 庭院已确认时才接受略有渲染偏差的封印图标，其他页面沿用原阈值。
+            threshold = 0.79 if self.appear(self.I_CHECK_MAIN) else None
+            if self.appear_then_click(self.I_WQ_SEAL, interval=1, threshold=threshold):
+                continue
+            if self.appear_then_click(self.I_WQ_DONE, interval=1):
+                continue
+            if self.special_main and self.click(self.C_SPECIAL_MAIN, interval=3):
+                logger.info('[悬赏] 点击特殊庭院左侧以找到悬赏封印')
+        self._retry_wq_later('未能打开悬赏面板或开启追踪')
+
+    def pre_work(self):
+        self.goto_page(page_main)
+        if not self._open_wq_panel(cooperation_only=False):
+            return False
         # 已追踪所有任务
         logger.info('[悬赏] 已追踪所有任务')
 
@@ -256,25 +271,8 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
     def pre_work_cooperation_only(self):
         if self.get_current_page() != page_main:
             self.goto_page(page_main)
-        # 打开悬赏封印 界面
-        done_timer = Timer(5)
-        while 1:
-            self.screenshot()
-            if self.appear(self.I_TRACE_ENABLE) or self.appear(self.I_TRACE_DISABLE):
-                break
-            if self.appear_then_click(self.I_WQ_SEAL, interval=1):
-                continue
-            if self.appear_then_click(self.I_WQ_DONE, interval=1):
-                continue
-            if self.special_main and self.click(self.C_SPECIAL_MAIN, interval=3):
-                logger.info('[悬赏] 点击特殊庭院左侧以找到悬赏封印')
-                continue
-            if self.appear(self.I_UI_BACK_RED):
-                if not done_timer.started():
-                    done_timer.start()
-            if done_timer.started() and done_timer.reached():
-                self.ui_click_until_disappear(self.I_UI_BACK_RED)
-                return False
+        if not self._open_wq_panel(cooperation_only=True):
+            return False
 
         if not (self.appear(self.I_WQ_INVITE_1) or self.appear(self.I_WQ_INVITE_2) or self.appear(self.I_WQ_INVITE_3)):
             logger.info("[悬赏] 没有协作任务")
@@ -748,72 +746,79 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
                 return True
         return False
 
-    def find_wq(self, img) -> tuple[int, int, int, List[int]]:
-        """
-        在探索页面从悬赏列表中找到可以执行的任务, 自动过滤已完成的任务(根据下方数字判断, 例12/12)
+    @staticmethod
+    def _wq_box_xywh(box) -> List[int]:
+        """将 OCR 的四点坐标转换为相对 OCR 截图的 xywh。"""
+        xs = [int(point[0]) for point in box]
+        ys = [int(point[1]) for point in box]
+        x1, x2 = min(xs), max(xs)
+        y1, y2 = min(ys), max(ys)
+        return [x1, y1, x2 - x1, y2 - y1]
 
-        :param img: 当前截图
-        :return: (已完成数量, 剩余数量, 总数量, roi列表)
-        """
+    @staticmethod
+    def _normalize_wq_list_text(text: str) -> str:
+        """清理列表 OCR 文本，保留进度分隔符的容错字符 7。"""
+        return ''.join(str(text).split()).replace('／', '/')
 
-        def calc_xywh(box) -> List[int]:
-            """计算最终ocr文本位于整张截图的roi(因为detect_and_ocr返回的位置是基于截取之后的图像的位置,所以需要拼接)"""
-            rec_x, rec_y, rec_w, rec_h = box[0, 0], box[0, 1], box[1, 0] - box[0, 0], box[2, 1] - box[0, 1]
-            x = rec_x + self.O_WQ_TEXT_ALL.roi[0]
-            y = rec_y + self.O_WQ_TEXT_ALL.roi[1]
-            w = rec_w
-            h = rec_h
-            return [x, y, w, h]
+    @staticmethod
+    def _has_wq_label_hint(text: str) -> bool:
+        """完整或被底部裁切的“悬赏封印”都可作为局部归属证据。"""
+        if '悬赏' in text or '封印' in text:
+            return True
+        return re.search(r'[封野][印卬]', text) is not None
 
-        res_list = self.O_WQ_TEXT_ALL.detect_and_ocr(img)
-        import re
-        reg_time = re.compile(r'^D?([01]?[0-9]|2[0-3]):([0-5]?[0-9]):?([0-5]?[0-9])?$')
-        reg_fengyin = re.compile(r'.*[封|野]印.*')
-        # 由于斜杠'/'经常被误识别为'7',且悬赏封印悬赏怪物总数没有与‘7’相关的数字
-        reg_progress = re.compile(r'^(\d+)([7/])(\d+)$')
-        # 没有检测到斜杠，符合格式：前N位与后N位相同,表示已完成
-        reg_XX = re.compile(r'^(\d+)\1$')
-        # 过滤掉协或者未知悬赏等其他无用字符
-        reg_other = re.compile(r'[?？协边]')
+    @staticmethod
+    def _wq_progress(text: str):
+        # 斜线可能被识别为 7，排除异常数字和已完成行，不猜测个位数。
+        match = re.search(r'(?<!\d)(\d{1,2})[7/](\d{1,2})(?!\d)', text)
+        if match:
+            current, total = map(int, match.groups())
+            if 0 <= current < total <= 14:
+                return current, total
+        return None
+
+    def find_wq(self, img, *, allow_edge_fallback=False) -> tuple[int, int, int, List[int]]:
+        """用进度和同一卡片的悬赏文字共同定位，优先选择完整可见的行。"""
         self.wq_current_row = None
         self.wq_skipped_only = False
-        for index, res in enumerate(res_list):
-            if reg_fengyin.match(res.ocr_text):
+        roi_x, roi_y, _, height = self.O_WQ_TEXT_ALL.roi
+        items = []
+        for result in self.O_WQ_TEXT_ALL.detect_and_ocr(img):
+            x, y, w, h = self._wq_box_xywh(result.box)
+            if w > 0 and h > 0:
+                items.append((self._normalize_wq_list_text(result.ocr_text), [x + roi_x, y + roi_y, w, h]))
+
+        for text, area in sorted(items, key=lambda item: item[1][1]):
+            progress = self._wq_progress(text)
+            if not progress:
                 continue
-            if reg_time.match(res.ocr_text):
+            _, y, _, h = area
+            edge = y >= roi_y + height - self.WQ_LIST_EDGE_MARGIN
+            if edge and not allow_edge_fallback:
                 continue
-            if reg_other.match(res.ocr_text) is not None:
-                continue
-            if match := reg_progress.match(res.ocr_text):
-                spliter_index = match.start(2)
-                xywh = calc_xywh(res.box)
-                if self.is_wq_row_skipped(res.ocr_text, xywh[1]):
-                    # 本轮已判定为不支持的悬赏(如神秘妖怪), 跳过它去处理下一条
-                    logger.info(f'[悬赏] 跳过不支持的悬赏 {res.ocr_text} @ {xywh}')
-                    self.wq_skipped_only = True
+            nearby = [label for label, (_, top, _, length) in items
+                      if top + length >= y - 12 and top <= y + h + 60]
+            # 被裁切的卡片翻页后仍在底边，至少确认有部分悬赏文字，不能只凭数字点击。
+            if not any(self._has_wq_label_hint(label) for label in nearby):
+                if not edge or not any('悬' in label or '封' in label for label in nearby):
                     continue
-                cu, re, total = int(res.ocr_text[:spliter_index]), 1, int(res.ocr_text[spliter_index + 1:])
-                # 识别结果规范性检查
-                if total > 14:
-                    logger.warning("[悬赏] 悬赏总数大于 14")
-                    total = total % 10
-                if cu > total:
-                    logger.warning('[悬赏] 已完成数量大于总数')
-                    cu = cu % 10
-                if cu == total:
-                    # 该任务已完成，一般是悬赏任务，邀请人没有做导致的
-                    continue
-                self.wq_current_row = (res.ocr_text, xywh[1])
-                logger.info(f'[悬赏] 找到悬赏 {res.ocr_text} @ {xywh}')
-                return cu, re, total, xywh
-            # 例如：1414 66 1212
-            if reg_XX.match(res.ocr_text):
+            current, total = progress
+            key = f'{current}/{total}'
+            if self.is_wq_row_skipped(key, y):
+                self.wq_skipped_only = True
                 continue
+            self.wq_skipped_only = False
+            self.wq_current_row = (key, y)
+            logger.info(f'[悬赏] 找到悬赏 {key} @ {area}')
+            return current, 1, total, area
         return -1, -1, -1, [0, 0, 0, 0]
 
     def is_wq_remained(self):
-        # 检测是否还存在任务
-        return self.appear(self.O_WQ_LIST_CHECK)
+        if self.appear(self.O_WQ_LIST_CHECK):
+            return True
+        # 列表底部标题可能已被裁掉。此处仅决定是否继续查找，不授权点击。
+        return any(self._wq_progress(self._normalize_wq_list_text(row.ocr_text))
+                   for row in self.O_WQ_TEXT_ALL.detect_and_ocr(self.device.image))
 
 
 if __name__ == '__main__':
