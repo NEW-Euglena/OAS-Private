@@ -12,7 +12,8 @@ from tasks.Component.GeneralBuff.general_buff import GeneralBuff
 from tasks.Component.GeneralRoom.general_room import GeneralRoom
 from tasks.Component.SwitchSoul.switch_soul import SwitchSoul
 from tasks.GameUi.game_ui import GameUi
-from tasks.GameUi.page import any_of, page_exploration, page_main, page_reward, page_shikigami_records, page_soul_zones
+from tasks.GameUi.page import (any_of, page_battle, page_battle_result, page_exploration, page_main,
+                               page_reward, page_shikigami_records, page_soul_zones)
 from tasks.Exploration.assets import ExplorationAssets
 from tasks.Orochi.assets import OrochiAssets
 from tasks.Orochi.config import Orochi, UserStatus, Layer
@@ -38,7 +39,44 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralBuff, GeneralRoom, GameUi,
     def _exit_matcher(self) -> ExitMatcher | None:
         return any_of(self.I_GI_EMOJI_1, self.I_GI_EMOJI_2, self.I_CHECK_EXPLORATION)
 
+    def _close_orochi_soul_choice_popup(self, context: BattleContext | None = None) -> bool:
+        """战后连续两帧确认自选弹窗，换帧后不再执行旧页面的点击。"""
+        if context is not None and not context.battle_key.startswith('orochi_'):
+            return False
+
+        def visible() -> bool:
+            return self.appear(self.I_SOUL_CHOICE_CLOSE) and not any(
+                self.appear(rule) for rule in (self.I_UI_CONFIRM, self.I_BATTLE_INFO, self.I_GI_EMOJI_1,
+                                               self.I_GI_EMOJI_2, self.I_CHECK_EXPLORATION, self.I_CHECK_MAIN))
+
+        if not visible():
+            return False
+        if context is not None:
+            context.reward_no_battle_ts = None
+        timeout = Timer(3).start()
+        while True:
+            self.screenshot()
+            if not visible():
+                return True
+            if timeout.reached():
+                raise GameStuckError('[御魂] 战后自选弹窗未能关闭')
+            self.click(self.I_SOUL_CHOICE_CLOSE, interval=1)
+
+    def _handle_result(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
+        if self._close_orochi_soul_choice_popup(context):
+            return BattleAction.CONTINUE
+        return super()._handle_result(context, config)
+
+    def _handle_missing_battle_page(self, context: BattleContext, config: GeneralBattleConfig,
+                                    exit_matcher: ExitMatcher | None) -> BattleAction:
+        if context.last_page in (page_battle, page_battle_result, page_reward) and \
+                self._close_orochi_soul_choice_popup(context):
+            return BattleAction.CONTINUE
+        return super()._handle_missing_battle_page(context, config, exit_matcher)
+
     def _handle_reward(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
+        if self._close_orochi_soul_choice_popup(context):
+            return BattleAction.CONTINUE
         # 无论胜利与否, 都会出现是否邀请一次队友, 区别在于, 失败的话不会出现那个勾选默认邀请的框
         if self.config.orochi.orochi_config.user_status == UserStatus.LEADER and \
             self.check_and_invite(self.config.orochi.invite_config.default_invite):
@@ -339,6 +377,9 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralBuff, GeneralRoom, GameUi,
         challenge_frames = 0
         while not timeout.reached():
             self.screenshot()
+            if self._close_orochi_soul_choice_popup():
+                challenge_frames = 0
+                continue
             if self.appear(self.I_OROCHI_FIRE):
                 challenge_frames += 1
                 if challenge_frames >= 2:

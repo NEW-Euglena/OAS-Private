@@ -33,6 +33,8 @@ class OrochiAssets:
 	I_OROCHI_CHECK_12 = RuleImage(roi_front=(929,116,100,46), roi_back=(896,100,269,84), threshold=0.8, method="Template matching", file="./tasks/Orochi/o/o_orochi_check_12.png")
 	# 虚无大蛇标志 
 	I_OROCHI_CHECK_13 = RuleImage(roi_front=(929,121,211,41), roi_back=(896,100,269,84), threshold=0.8, method="Template matching", file="./tasks/Orochi/o/o_orochi_check_13.png")
+	# 御魂战后自选弹窗关闭按钮
+	I_SOUL_CHOICE_CLOSE = RuleImage(roi_front=(1108,128,45,41), roi_back=(1108,128,45,41), threshold=0.8, method="Template matching", file="./tasks/Orochi/o/o_soul_choice_close.png")
 
 
 	# List Rule Assets

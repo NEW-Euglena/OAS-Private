@@ -97,5 +97,14 @@
     "method": "Template matching",
     "threshold": 0.8,
     "description": "虚无大蛇标志"
+  },
+  {
+    "itemName": "soul_choice_close",
+    "imageName": "o_soul_choice_close.png",
+    "roiFront": "1108,128,45,41",
+    "roiBack": "1108,128,45,41",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "御魂战后自选弹窗关闭按钮"
   }
 ]
