@@ -67,12 +67,37 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
                 clicked = True
             self.device.click_record_clear()
         else:
-            if self.appear_then_click(self.I_BATTLE_FAIL_ABANDON, interval=1):
-                clicked = True
+            clicked = self._handle_battle_fail_abandon()
+        # 等待中可能已经切到通用结算页，统计插页沿用通用战斗的固定继续按钮。
+        if not clicked and not cap_again and self.appear(self.I_BATTLE_STATE_INFO):
+            self.click(self.C_BATTLE_STATE_CONTINUE, interval=1.5)
+            return BattleAction.CONTINUE
         context.is_win = self.appear(self.I_CAP_SUCCESS) or self.appear(self.I_BATTLE_SUCCESS)
-        if not clicked:
+        if not clicked and (cap_again or context.is_win or self.appear(self.I_CAP_FAILURE)
+                            or self.appear(self.I_BATTLE_FAIL) or page_battle_result.recognizer.evaluate(self)):
             self.click(random_click(), interval=1.2)
         return BattleAction.CONTINUE
+
+    def _handle_battle_fail_abandon(self) -> bool:
+        """非连续结契等待放弃按钮，处理过弹窗后阻止同轮追加随机点击。"""
+        timer = Timer(3).start()
+        attempts = 0
+        while not timer.reached():
+            if not attempts and (self.appear(self.I_CAP_SUCCESS) or self.appear(self.I_BATTLE_SUCCESS)
+                                 or self.appear(self.I_BATTLE_STATE_INFO)):
+                return False
+            if self.appear(self.I_BATTLE_FAIL_ABANDON):
+                if attempts < 3 and self.appear_then_click(self.I_BATTLE_FAIL_ABANDON, interval=0.5):
+                    attempts += 1
+            elif attempts:
+                return True
+            self.screenshot()
+
+        # 超时边界也可能刚好出现按钮，留给下一帧处理。
+        if self.appear(self.I_BATTLE_FAIL_ABANDON):
+            logger.warning(f'[契灵之境] 放弃结契按钮仍在，已点击 {attempts} 次')
+            return True
+        return attempts > 0
 
     def _handle_reward(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
         is_win = context.is_win
