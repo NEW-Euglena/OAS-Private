@@ -277,5 +277,14 @@
     "method": "Template matching",
     "threshold": 0.8,
     "description": "新_退出确认"
+  },
+  {
+    "itemName": "reward_particulars_orchi",
+    "imageName": "gb_reward_particulars_orchi.png",
+    "roiFront": "931,496,107,31",
+    "roiBack": "111,76,1053,564",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "奖励御魂详情的套装属性"
   }
 ]

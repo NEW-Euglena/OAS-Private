@@ -51,7 +51,8 @@ class PlateWarningTests(unittest.TestCase):
         self.assertTrue(task.run_alone())
         task.appear_then_click.assert_called_once_with(task.I_C_PLATE_LESS, interval=1)
 
-    def test_navigation_never_clicks_through_blocked_warning(self):
+    @unittest.mock.patch('tasks.GameUi.navigator.time.sleep')
+    def test_navigation_never_clicks_through_blocked_warning(self, _sleep):
         task = self.task
         task.appear = lambda rule: rule is task.I_C_PLATE_LESS or rule is task.I_BALL_FIRE
         for _ in range(3):

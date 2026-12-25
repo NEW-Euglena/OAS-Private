@@ -27,6 +27,7 @@ from tasks.GameUi.common import RecognizerLike, invoke_task_callable
 from tasks.GameUi.matcher import Matcher, ensure_matcher
 from tasks.GameUi.navigator import GameUi
 from tasks.GameUi.page import page_battle, page_battle_prepare, page_battle_result, page_reward
+from tasks.GameUi.default_pages import reward_details_visible
 from tasks.GameUi.page_definition import Page
 from tasks.GlobalGame.assets import GlobalGameAssets
 
@@ -122,6 +123,8 @@ class BattleContext:
     reward_no_battle_ts: float | None = None
     # 识别不到战斗页面时是否已执行过"点空白关浮窗"兜底；每轮连战重置，防止无限点击。
     reward_blank_closed: bool = False
+    # 奖励页和未知页交替识别时共享详情弹窗的关闭时限。
+    reward_detail_timer: Timer | None = None
     # 当前调用是否已进入快速退出路径；该状态只在本次调用内有效。
     quick_exit: bool = False
     # quick_exit 的退出按钮等待窗口；用于容忍页面尚未加载完成时的短暂失败。
@@ -493,6 +496,7 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         context.last_page = None
         context.reward_no_battle_ts = None
         context.reward_blank_closed = False
+        context.reward_detail_timer = None
         context.quick_exit = bool(config.quick_exit)
         context.quick_exit_timer = None
         context.continuous_count = continuous_count
@@ -750,6 +754,17 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
             self.click(self._result_exclude_click)
         return BattleAction.CONTINUE
 
+    def _close_reward_details(self, context: BattleContext) -> bool:
+        if not reward_details_visible(self):
+            context.reward_detail_timer = None
+            return False
+        if context.reward_detail_timer is None:
+            context.reward_detail_timer = Timer(5).start()
+        elif context.reward_detail_timer.reached():
+            raise GameStuckError('奖励详情弹窗持续 5 秒未关闭')
+        self.click(GlobalGameAssets.C_BLANK_CLOSE, interval=1.5)
+        return True
+
     def _handle_reward(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
         """处理奖励页面逻辑。
 
@@ -763,11 +778,10 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         context.reward_no_battle_ts = None
         # TODO: 部分副本奖励界面不一定是战斗成功, 需要重写
         context.is_win = True
+        if self._close_reward_details(context):
+            return BattleAction.CONTINUE
         self.appear_then_click(self.I_OVER_GHOST, interval=0.8)
         self.appear_then_click(self.I_GB_SKIN_CONFIRM, interval=0.8)
-        if self.appear(self.I_END_FIX_1) or self.appear(self.I_END_FIX_2) or self.appear(self.I_END_FIX_3):
-            # 误触奖励物品弹出了详情窗口, 先点击空白处关闭
-            self.click(self.C_REWARD_2, interval=1.5)
         if context.last_page != page_reward:
             self.device.click_record_clear()
             context.reward_click_timer = None
@@ -809,8 +823,7 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
             return BattleAction.CONTINUE
         # 识别丢失多为误触奖励物品弹出了详情浮窗, 先点击空白处关闭再等页面恢复
         # 空白落点在庭院右上空白带, 结算后可能已回到庭院, 需避开聊天横幅与展示式神
-        if self.appear(self.I_END_FIX_1) or self.appear(self.I_END_FIX_2) or self.appear(self.I_END_FIX_3):
-            self.click(GlobalGameAssets.C_BLANK_CLOSE, interval=1.5)
+        if self._close_reward_details(context):
             context.reward_no_battle_ts = None
             return BattleAction.CONTINUE
         # 上个页面为战斗结算/奖励页面, 此时识别不到页面, 则开始超时计时

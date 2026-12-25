@@ -610,7 +610,6 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
         """
 
         self.navigator.unknown_close_history.append(message)
-        self.navigator.unknown_close_history = self.navigator.unknown_close_history[-10:]
 
     def _log_navigation_timeout(
         self,
@@ -724,33 +723,35 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
 
         self.maybe_screenshot(skip_first_screenshot)
         logger.warning("[界面] 尝试切换到已知页面")
-        # 新版个人主页弹层没有任何标准关闭控件, 优先识别并点击其下方空白关闭
-        if self.appear(GlobalGameAssets.I_PROFILE_CARD_NEW):
-            logger.warning('[界面] 识别到新版个人主页弹层, 点击空白处关闭')
-            self.click(GlobalGameAssets.C_PROFILE_CARD_CLOSE, interval=1.5)
-            self._record_unknown_close_event("profile_card_close")
-            # 关掉弹层后等待页面变化, 防止多次识别到同一弹层
-            time.sleep(random.randrange(8, 16, 1) / 10)
-            return True
-
         # 客户端掉回登录态（掉线/被顶号）时页面上的标志全部不可信，点关闭动作
         # 没有意义，交回 Restart 处理（登录流程会关掉弹窗）
         if self.device.app_lost_login():
             raise GameNotRunningError('客户端掉回登录态')
+        from tasks.GameUi.default_pages import reward_details_visible
+
+        # 只有实际跳转成功才重新计数，空帧或交替命中不同按钮都不算进展。
+        history = self.navigator.unknown_close_history
+        if len(history) >= 6:
+            return False
+
+        def close_overlay(name, button):
+            if history.count(name) >= 3 or not self.click(button, interval=1.5):
+                return False
+            self._record_unknown_close_event(name)
+            time.sleep(random.randrange(8, 16, 1) / 10)
+            return True
+
+        if self.appear(GlobalGameAssets.I_PROFILE_CARD_NEW):
+            return close_overlay('profile_card_close', GlobalGameAssets.C_PROFILE_CARD_CLOSE)
         # 任务交接时式盘提示会挡住返回键，不能穿透弹窗点继续挑战或通用确认。
         if self.appear(BondlingFairylandAssets.I_C_PLATE_LESS) and (
                 self.appear(BondlingFairylandAssets.I_BALL_FIRE) or self.appear(BondlingFairylandAssets.I_BALL_HELP)):
-            if self.navigator.unknown_close_history[-3:] == ['bondling_plate'] * 3:
-                return False
-            if self.click(BondlingFairylandAssets.I_C_PLATE_LESS, interval=1.5):
-                self._record_unknown_close_event('bondling_plate')
-                return True
-            return False
+            return close_overlay('bondling_plate', BondlingFairylandAssets.I_C_PLATE_LESS)
+        if reward_details_visible(self):
+            return close_overlay('reward_details', GlobalGameAssets.C_BLANK_CLOSE)
         for action in [*self.navigator.local_unknown_closers, *self.DEFAULT_UNKNOWN_CLOSERS]:
             action_name = self._action_name(action)
-            # 若最后3次执行的都是该动作，则跳过该动作尝试其他动作
-            if len(self.navigator.unknown_close_history) >= 3 and \
-                    self.navigator.unknown_close_history[-3:] == [action_name] * 3:
+            if history.count(action_name) >= 3:
                 continue
             if self._execute_action(action, interval=1.5, skip_first_screenshot=False):
                 self._record_unknown_close_event(f"{action_name}")
@@ -760,13 +761,8 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
         # 常规关闭控件均未识别到时, 点击空白处, 关闭点空白即可退出的详情浮窗
         # (如结算奖励页误触奖励物品弹出的御魂详情)。连续多次无效则放弃, 交由上层导航超时处理。
         # 落点必须避开庭院左侧展示式神、封印章与顶部聊天横幅, 否则会误开皮肤展示页或聊天面板并卡死。
-        if self.navigator.unknown_close_history[-3:] != ['blank_area_close'] * 3:
-            self.click(GlobalGameAssets.C_BLANK_CLOSE, interval=1.5)
-            self._record_unknown_close_event('blank_area_close')
-            # 关掉未知界面后等待页面变化, 防止多次识别到未知界面
-            time.sleep(random.randrange(8, 16, 1) / 10)
-            return True
-        self._record_unknown_close_event(f"None")
+        if history.count('blank_area_close') < 3:
+            return close_overlay('blank_area_close', GlobalGameAssets.C_BLANK_CLOSE)
 
         @run_once
         def app_check():
@@ -828,6 +824,7 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
         """
 
         destination = self.navigator.resolve_page(destination) or self.navigator.add_page(destination)
+        self.navigator.unknown_close_history.clear()
         logger.hr(f"界面跳转 {destination}")
         start_time = time.time()
         progress_timer = Timer(timeout).start()
@@ -916,6 +913,7 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
                             reset_repeated_transition_failures()
                     break
                 progress_timer.reset()
+                self.navigator.unknown_close_history.clear()
                 last_detected_page_key = transition.destination.key
                 last_repeated_failure_close_result = None
                 reset_repeated_transition_failures()

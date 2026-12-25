@@ -483,6 +483,14 @@ page_reward = Page(
     priority=25
 )
 
+def reward_details_visible(task) -> bool:
+    """识别物品及御魂详情，复用已有的获取途径、已拥有和锁定图标。"""
+    return (task.appear(GeneralBattleAssets.I_END_FIX_1)
+            or task.appear(GeneralBattleAssets.I_END_FIX_2)
+            or task.appear(GeneralBattleAssets.I_END_FIX_3)
+            or task.appear(GeneralBattleAssets.I_REWARD_PARTICULARS_ORCHI))
+
+
 def handle_battle_reward_page(task) -> bool:
     """处理战斗奖励页面(页面跳转才会使用该逻辑)
 
@@ -492,6 +500,8 @@ def handle_battle_reward_page(task) -> bool:
     Returns:
         bool: 执行结果
     """
+    if reward_details_visible(task):
+        return task.click(GlobalGameAssets.C_BLANK_CLOSE, interval=1.5)
     if task.appear_then_click(GeneralBattleAssets.I_OVER_GHOST, interval=0.8):
         return True
     return task.click(reward_random_click(), interval=0.8)
