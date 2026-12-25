@@ -70,6 +70,7 @@ class Script:
         self._error_restart_count = 0
         self._error_restart_pending = False
         self._desktop_login_count = 0
+        self._network_reconnect_count = 0
         self._login_retry_pending = False
         self.last_task_runtime_outcome: dict[str, Any] | None = None
         self.task_hoarding_until: datetime | None = None
@@ -835,6 +836,37 @@ class Script:
         self._error_restart_pending = True
         self.config.task_call('Restart', force_call=False)
 
+    def _recover_network(self, command: str) -> bool:
+        """仅在明确断线时重连，恢复后交回调度器重新读取任务状态。"""
+        from tasks.Component.Login.service import LoginService
+
+        if self._network_reconnect_count >= 3:
+            logger.warning('[网络] 连续重连已达三次，转交重启恢复')
+            return False
+        self._network_reconnect_count += 1
+        deadline = time.monotonic() + 30
+        attempts = 0
+        try:
+            login = LoginService(config=self.config, device=self.device)
+            while time.monotonic() < deadline:
+                self.device.screenshot()
+                if login.appear(login.I_NETWORK_ERROR):
+                    # 确认按钮在其他弹窗中也存在，必须先核对完整断线文案。
+                    if attempts < 3 and login.appear_then_click(login.I_CLIENT_CLEAR, interval=1):
+                        attempts += 1
+                elif login.appear(login.I_LOGIN_8):
+                    return login.app_handle_login()
+                elif login.appear(login.I_CHECK_MAIN) and login.appear(login.I_MAIN_GOTO_SHIKIGAMI_RECORDS):
+                    return True
+                self.device.sleep(0.25)
+        except RequestHumanTakeover as e:
+            self._request_human_takeover(e, command)
+        except (NetworkRecoveryRequired, GameNotRunningError, GameStuckError, GameTooManyClickError) as e:
+            logger.warning(f'[网络] 重连中断，转交重启恢复: {e}')
+            return False
+        logger.warning('[网络] 重连等待超时，转交重启恢复')
+        return False
+
     def desktop_login_recovery(self, command: str = '') -> bool:
         """桌面窗口仍在但未登录时直接登录，不消耗异常重启额度。"""
         if not self.device.is_desktop:
@@ -854,9 +886,9 @@ class Script:
             LoginService(config=self.config, device=self.device).app_handle_login()
         except RequestHumanTakeover as e:
             self._request_human_takeover(e, command)
-        except GameNotRunningError as e:
+        except (GameNotRunningError, NetworkRecoveryRequired) as e:
             # 登录过程中窗口已关闭，无法继续直接登录，交给重启任务恢复。
-            logger.warning(f'[登录] 登录期间桌面窗口丢失: {e}')
+            logger.warning(f'[登录] 登录期间窗口丢失或网络中断: {e}')
             return False
         return True
 
@@ -885,7 +917,19 @@ class Script:
             self._capture_task_runtime_outcome(command)
             # 原任务正常收尾后，重新给予独立的登录恢复次数。
             self._desktop_login_count = 0
+            self._network_reconnect_count = 0
             return True
+
+        if isinstance(e, NetworkRecoveryRequired):
+            logger.warning(f'[网络] {command} 中断: {e}')
+            self.device.stuck_record_clear()
+            self.device.click_record_clear()
+            if e.reconnect and command != 'Restart' and self._recover_network(command):
+                self._login_retry_pending = True
+            else:
+                self._request_error_restart(command)
+            # 正在执行的重启若再次掉线，不应当作成功而清空待恢复标志。
+            return command != 'Restart'
 
         if isinstance(e, GameNotRunningError):
             logger.warning(e)

@@ -60,3 +60,11 @@ class RequestHumanTakeover(Exception):
 
 class TaskEnd(Exception):
     pass
+
+
+class NetworkRecoveryRequired(Exception):
+    """结束被网络中断的任务，由调度器处理重连或重启。"""
+
+    def __init__(self, reconnect: bool = False):
+        self.reconnect = reconnect
+        super().__init__('游戏服务器已断开' if reconnect else '网络连接异常')

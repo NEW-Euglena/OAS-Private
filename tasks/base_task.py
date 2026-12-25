@@ -18,14 +18,14 @@ from module.base.timer import Timer
 from module.config.config import Config
 from module.device.device import Device
 from module.atom.frame import RuleFrame, FrameResult
-from module.exception import GameStuckError, ScriptError
+from module.exception import GameStuckError, NetworkRecoveryRequired, ScriptError
 from module.image.rpc import get_image_client
 from module.logger import logger
 from module.ocr.base_ocr import OcrMode
 from tasks.Component.Costume.costume_base import CostumeBase
 from tasks.Component.config_base import Time
 from tasks.GlobalGame.assets import GlobalGameAssets
-from tasks.GlobalGame.config_emergency import FriendInvitation
+from tasks.GlobalGame.config_emergency import FriendInvitation, WhenNetworkAbnormal
 from typing import Union
 
 
@@ -134,6 +134,28 @@ class BaseTask(GlobalGameAssets, CostumeBase):
             self.set_next_run(task='WantedQuests', target=datetime.now().replace(microsecond=0))
         return True
 
+    def _handle_network(self):
+        """连接中等待本机配置的时长，明确断线则离开当前任务再恢复。"""
+        deadline = None
+        while True:
+            # 网络和邀请共用同一帧批量匹配，重取截图时不递归进入任务钩子。
+            self.prepare_appear_cache([self.I_NETWORK_ERROR, self.I_NETWORK_ABNORMAL,
+                                       self.I_NG_ACCEPT, self.I_G_ACCEPT])
+            if self.appear(self.I_NETWORK_ERROR):
+                raise NetworkRecoveryRequired(reconnect=True)
+            if not self.appear(self.I_NETWORK_ABNORMAL):
+                return
+            if self.config.global_game.emergency.when_network_abnormal == WhenNetworkAbnormal.RESTART:
+                raise NetworkRecoveryRequired()
+            if deadline is None:
+                logger.warning('[网络] 正在连接，最多等待 10 秒')
+                deadline = monotonic() + 10
+            remaining = deadline - monotonic()
+            if remaining <= 0:
+                raise NetworkRecoveryRequired()
+            self.device.sleep(min(0.25, remaining))
+            self.device.screenshot()
+
     def screenshot(self):
         """
         截图 引入中间函数的目的是 为了解决如协作的这类突发的事件
@@ -141,22 +163,11 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         """
         # nemu_ipc 返回为RGB
         # 其他方式未知
-        self.device.screenshot()
-        # 优先清理悬赏协作弹窗，处理后刷新画面并复核，避免连续弹窗时任务在被遮挡的帧上继续运行
-        while self._burst():
+        while True:
             self.device.screenshot()
-
-        # # 判断网络异常
-        # if self.appear(self.I_NETWORK_ABNORMAL):
-        #     logger.warning(f"Network abnormal")
-        #     raise GameStuckError
-        #
-        # # 判断网络错误
-        # if self.appear(self.I_NETWORK_ERROR):
-        #     logger.warning(f"Network error")
-        #     raise GameStuckError
-
-        return self.device.image
+            self._handle_network()
+            if not self._burst():
+                return self.device.image
 
     def maybe_screenshot(self, soft_skip: bool = False):
         """
