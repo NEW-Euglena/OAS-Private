@@ -186,7 +186,8 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         unique_targets = []
         seen = set()
         for target in targets:
-            if not isinstance(target, RuleImage):
+            # 多帧庭院规则由 RuleGif 自己批量匹配，不能缓存宿主原来的单帧结果。
+            if not isinstance(target, RuleImage) or hasattr(target, 'targets'):
                 continue
             cache_key = id(target)
             if cache_key in seen:
@@ -252,6 +253,10 @@ class BaseTask(GlobalGameAssets, CostumeBase):
                 appear = target.match(self.device.image, threshold=threshold, frame_id=self.device.image_frame_id)
         else:
             appear = target.match(self.device.image, threshold=threshold, frame_id=self.device.image_frame_id)
+
+        if (not appear and threshold is None and target is getattr(self, 'I_CHECK_MAIN', None)
+                and hasattr(self, 'current_main_type') and not getattr(self, '_main_managed_by_rotation', False)):
+            appear = self.detect_random_main_costume()
 
         if appear and interval:
             self.interval_timer[timer_key].reset()

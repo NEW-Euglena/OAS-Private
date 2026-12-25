@@ -14,7 +14,6 @@ from tasks.Component.Costume.config import (
     CarpBannerType,
     CourtyardAffairType,
 )
-from tasks.Component.Costume.assets import CostumeAssets
 from tasks.Component.CostumeBattle.assets import CostumeBattleAssets
 from tasks.Component.CostumeCarpBanner.assets import CostumeCarpBannerAssets
 from tasks.Component.CostumeShikigami.assets import CostumeShikigamiAssets
@@ -143,23 +142,29 @@ class CostumeBase:
         setattr(self, asset_before, rule)
 
     def check_costume_main(self, main_type: MainType):
-        if main_type == MainType.COSTUME_MAIN:
-            return
-        logger.info(f'[皮肤] 切换庭院皮肤为 {main_type}')
-        costume_assets = CostumeAssets()
-        for key, value in main_costume_model[main_type].items():
-            if isinstance(value, list):
-                # 皮肤模型配了任务上不存在的键位时直接跳过, 不让换皮崩溃
-                if not hasattr(self, key):
-                    continue
-                rules: list[RuleImage] = [getattr(costume_assets, item) for item in value]
-                # 就地挂接多帧匹配行为: 不换引用, Page/寻路等持有旧对象的地方立即生效
-                RuleGif.attach_to(getattr(self, key), rules)
-            else:
-                assert_value: RuleImage = getattr(costume_assets, value, None)
-                if assert_value is None:
-                    continue
-                self.replace_img(key, assert_value)
+        """用已有快照原地恢复整套庭院规则，保留页面对象的引用。"""
+        from tasks.AltAccounts.costume_auto import apply_costume_assets
+
+        apply_costume_assets('main', main_type)
+        self.current_main_type = main_type
+        self._main_probe_frame = None
+        if hasattr(self, 'device'):
+            self.device.invalidate_image_batch_cache()
+
+    def detect_random_main_costume(self) -> bool:
+        """当前庭院标志失配时，每帧至多复核一次，不写回用户选择。"""
+        from tasks.AltAccounts.costume_auto import detect_main_fallback
+
+        frame = self.device.image_frame_id
+        if frame is not None and frame == self._main_probe_frame:
+            return self._main_probe_result
+        matched = detect_main_fallback(self.device.image, self.current_main_type)
+        if matched is not None and matched != self.current_main_type:
+            logger.info(f'[皮肤] 庭院轮换 {self.current_main_type.value} -> {matched.value}')
+            self.check_costume_main(matched)
+        self._main_probe_frame = frame
+        self._main_probe_result = matched is not None
+        return self._main_probe_result
 
     def check_costume_carpbanner(self, carpbanner_type: CarpBannerType):
         if carpbanner_type == CarpBannerType.COSTUME_CARPBANNER_DEFAULT:

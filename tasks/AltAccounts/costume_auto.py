@@ -34,6 +34,7 @@ from tasks.Component.CostumeShikigami.assets import CostumeShikigamiAssets
 from tasks.Component.CustomCourtyardAffair.assets import CustomCourtyardAffairAssets
 from tasks.Component.GeneralBattle.assets import GeneralBattleAssets
 from tasks.Component.SwitchSoul.assets import SwitchSoulAssets
+from tasks.CubWar.assets import CubWarAssets
 from tasks.DailyTrifles.assets import DailyTriflesAssets
 from tasks.GameUi.assets import GameUiAssets
 from tasks.Pets.assets import PetsAssets
@@ -48,7 +49,7 @@ COSTUME_KINDS = ('main', 'battle', 'shikigami', 'courtyard_affair')
 
 # 各类皮肤涉及的宿主资产类（原地修改这些类的 RuleImage 类属性，GameUi Page 及子任务均即时生效）
 _ASSET_HOSTS: dict[str, tuple[type, ...]] = {
-    'main': (GameUiAssets, PetsAssets, WantedQuestsAssets, RestartAssets, DailyTriflesAssets),
+    'main': (GameUiAssets, PetsAssets, WantedQuestsAssets, RestartAssets, DailyTriflesAssets, CubWarAssets),
     'battle': (GeneralBattleAssets,),
     'shikigami': (GameUiAssets, SwitchSoulAssets, SoulsTidyAssets),
     'courtyard_affair': (DailyTriflesAssets,),
@@ -357,6 +358,45 @@ def _iter_candidates(kind: str) -> list[tuple[object, dict[str, list[_RuleSnapsh
     return candidates
 
 
+def detect_main_fallback(image: np.ndarray, preferred: MainType) -> MainType | None:
+    """普通任务的庭院复核。先认通用底栏，再要求庭院标志和独立入口同时吻合。"""
+    if image is None or not image.size:
+        return None
+    anchors = 0
+    for key in _COURTYARD_ANCHOR_KEYS:
+        hit, _ = _score_snapshot(image, _snapshot_rule(getattr(GameUiAssets, key)), min_threshold=0.8)
+        if hit:
+            anchors += 1
+            if anchors == 2:
+                break
+    if anchors < 2:
+        return None
+
+    # 被聊天横幅遮挡时，单靠顶部模板容易把默认庭院误认为雪月华庭。
+    candidates = _iter_candidates('main')
+    candidates.sort(key=lambda item: item[0] != preferred)
+    best, best_score = None, 0.0
+    for costume, probes in candidates:
+        primary = max((_score_snapshot(image, snap)[1] for snap in probes.get('I_CHECK_MAIN', ())), default=0)
+        if primary < 0.75:
+            continue
+        supports = []
+        for key, snapshots in probes.items():
+            if key == 'I_CHECK_MAIN':
+                continue
+            score = max(_score_snapshot(image, snap, min_threshold=0.75) for snap in snapshots)
+            if score[0]:
+                supports.append(score[1])
+        if not supports:
+            continue
+        if costume == preferred:
+            return costume
+        score = primary + sum(supports)
+        if score > best_score:
+            best, best_score = costume, score
+    return best
+
+
 def detect_costume_from_image(kind: str, image: np.ndarray):
     """根据单帧截图识别指定类型的皮肤，未处于对应界面或置信度不足时返回 None。"""
     if image is None or image.size == 0:
@@ -560,6 +600,8 @@ class AltAccountsCostumeManager:
         """仅在小号轮换子任务实例的 screenshot() 上挂载按需懒识别钩子。"""
         if not kinds:
             return
+        if 'main' in kinds:
+            task._main_managed_by_rotation = True
         original_screenshot = task.screenshot
 
         def wrapped_screenshot(*args, **kwargs):
