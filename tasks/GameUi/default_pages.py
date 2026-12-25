@@ -483,12 +483,13 @@ page_reward = Page(
     priority=25
 )
 
+
 def reward_details_visible(task) -> bool:
     """识别物品及御魂详情，复用已有的获取途径、已拥有和锁定图标。"""
-    return (task.appear(GeneralBattleAssets.I_END_FIX_1)
-            or task.appear(GeneralBattleAssets.I_END_FIX_2)
-            or task.appear(GeneralBattleAssets.I_END_FIX_3)
-            or task.appear(GeneralBattleAssets.I_REWARD_PARTICULARS_ORCHI))
+    rules = [GeneralBattleAssets.I_END_FIX_1, GeneralBattleAssets.I_END_FIX_2,
+             GeneralBattleAssets.I_END_FIX_3, GeneralBattleAssets.I_REWARD_PARTICULARS_ORCHI]
+    task.prepare_appear_cache(rules)
+    return any(task.appear(rule) for rule in rules)
 
 
 def handle_battle_reward_page(task) -> bool:

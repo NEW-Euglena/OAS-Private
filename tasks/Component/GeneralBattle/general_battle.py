@@ -123,7 +123,7 @@ class BattleContext:
     reward_no_battle_ts: float | None = None
     # 识别不到战斗页面时是否已执行过"点空白关浮窗"兜底；每轮连战重置，防止无限点击。
     reward_blank_closed: bool = False
-    # 奖励页和未知页交替识别时共享详情弹窗的关闭时限。
+    # 结算、奖励和未知页交替识别时共享详情弹窗的关闭时限。
     reward_detail_timer: Timer | None = None
     # 当前调用是否已进入快速退出路径；该状态只在本次调用内有效。
     quick_exit: bool = False
@@ -734,6 +734,8 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
             BattleAction: 当前轮结算页处理后的动作决策。
         """
         context.reward_no_battle_ts = None
+        if self._close_reward_details(context):
+            return BattleAction.CONTINUE
         # 新版战斗数据统计插页命中 I_BATTLE_STATE_INFO, 表格区域会吸收散点导致页面无法推进,
         # 识别到就点底部"点击屏幕继续"区域; 在此之前不更新 is_win, 保留真实结算页的胜负判定
         if self.appear(self.I_BATTLE_STATE_INFO):
@@ -743,9 +745,6 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         if context.last_page != page_battle_result:
             self.device.click_record_clear()
             context.result_click_timer = None
-        if self.appear(self.I_END_FIX_1) or self.appear(self.I_END_FIX_2) or self.appear(self.I_END_FIX_3):
-            # 误触奖励物品弹出了详情窗口, 先点击空白处关闭
-            self.click(self.C_REWARD_2, interval=1.5)
         if context.result_click_timer is None:
             context.result_click_timer = Timer(self._humanized_click_interval()).start()
         if context.result_click_timer.reached():

@@ -5,7 +5,7 @@ from unittest.mock import Mock, patch
 
 from module.exception import GameNotRunningError, GameStuckError
 from tasks.Component.GeneralBattle.general_battle import BattleAction, GeneralBattle
-from tasks.GameUi.default_pages import handle_battle_reward_page, reward_details_visible
+from tasks.GameUi.default_pages import handle_battle_reward_page, page_battle_result, reward_details_visible
 from tasks.GameUi.navigator import GameUi
 from tasks.GameUi.session import NavigatorSession
 from tasks.GlobalGame.assets import GlobalGameAssets as G
@@ -66,6 +66,21 @@ class NavigationRecoveryTests(unittest.TestCase):
             self.assertTrue(handle_battle_reward_page(t))
         t.appear_then_click.assert_not_called()
         self.assertEqual(t.click.call_count, 4)
+
+    def test_result_details_preempt_elapsed_click_timer_and_preserve_outcome(self):
+        t = GeneralBattle.__new__(GeneralBattle)
+        for target in (t.I_END_FIX_1, t.I_REWARD_PARTICULARS_ORCHI):
+            with self.subTest(detail=target.name):
+                t.appear = lambda rule, **kwargs: rule is target
+                t.click = Mock()
+                timer = Mock()
+                timer.reached.return_value = True
+                context = SimpleNamespace(last_page=page_battle_result, is_win=False,
+                                          result_click_timer=timer, reward_detail_timer=None)
+                self.assertIs(t._handle_result(context, None), BattleAction.CONTINUE)
+                t.click.assert_called_once_with(G.C_BLANK_CLOSE, interval=1.5)
+                self.assertFalse(context.is_win)
+                timer.reached.assert_not_called()
 
     def test_battle_details_do_not_double_click_or_wait_forever(self):
         t = GeneralBattle.__new__(GeneralBattle)
