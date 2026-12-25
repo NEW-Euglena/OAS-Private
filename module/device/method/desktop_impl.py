@@ -29,9 +29,11 @@ import ctypes
 from ctypes import c_long, byref, POINTER, Structure, wintypes
 
 from contextlib import contextmanager
+from functools import wraps
 from pathlib import Path
 
 import psutil
+from filelock import FileLock, Timeout
 from win32api import SendMessage
 from win32process import GetWindowThreadProcessId
 from win32gui import (GetWindowText, EnumWindows, GetWindowRect, IsWindow,
@@ -44,7 +46,7 @@ from win32con import (WM_KEYDOWN, WM_KEYUP, VK_RETURN, GWL_STYLE, GWL_EXSTYLE,
 
 from module.base.decorator import del_cached_property
 from module.config.atomicwrites import atomic_write
-from module.exception import EmulatorNotRunningError
+from module.exception import EmulatorNotRunningError, RequestHumanTakeover
 from module.logger import logger
 
 
@@ -580,7 +582,7 @@ def _desktop_job_api_ready() -> None:
 
 
 def _desktop_job_member_pids(job) -> set:
-    """查询 Job 当前成员进程 PID 集合；查询失败返回空集（调用方退回宽松匹配）。"""
+    """查询 Job 当前成员进程 PID 集合，查询失败时本帧不认领窗口。"""
     kernel32 = ctypes.windll.kernel32
     capacity = 2048
     pointer_size = ctypes.sizeof(ctypes.c_void_p)
@@ -611,25 +613,70 @@ def _desktop_attach_job(pid) -> int:
         _desktop_job_api_ready()
         job = kernel32.CreateJobObjectW(None, None)
         if not job:
-            logger.warning('CreateJobObjectW 失败，多开窗口归属退回宽松匹配')
+            logger.warning('CreateJobObjectW 失败')
             return 0
         # PROCESS_SET_QUOTA(0x0100) | PROCESS_TERMINATE(0x0001)
         handle = kernel32.OpenProcess(0x0101, False, int(pid))
         if not handle:
             kernel32.CloseHandle(job)
-            logger.warning(f'OpenProcess 失败（PID={pid}），多开窗口归属退回宽松匹配')
+            logger.warning(f'OpenProcess 失败（PID={pid}）')
             return 0
         try:
             if not kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(handle)):
                 kernel32.CloseHandle(job)
-                logger.warning('AssignProcessToJobObject 失败，多开窗口归属退回宽松匹配')
+                logger.warning('AssignProcessToJobObject 失败，多开窗口归属判定不可用')
                 return 0
         finally:
             kernel32.CloseHandle(handle)
         return int(job)
     except Exception as e:
-        logger.warning(f'Job 归属初始化异常，退回宽松匹配: {e}')
+        logger.warning(f'Job 归属初始化异常: {e}')
         return 0
+
+
+# 独立声明进程函数的指针宽度，避免影响其他模块共用的 ctypes 导出。
+_process_api = ctypes.WinDLL('kernel32', use_last_error=True)
+_process_api.OpenProcess.restype = wintypes.HANDLE
+_process_api.GetProcessTimes.argtypes = [wintypes.HANDLE] + [POINTER(wintypes.FILETIME)] * 4
+_process_api.TerminateProcess.argtypes = [wintypes.HANDLE, wintypes.UINT]
+_process_api.GetExitCodeProcess.argtypes = [wintypes.HANDLE, wintypes.PDWORD]
+_process_api.CloseHandle.argtypes = [wintypes.HANDLE]
+
+
+def _creation_time(handle) -> int | None:
+    """用原始 FILETIME 区分同一 PID 的不同进程，保留完整精度。"""
+    created, exited, kernel, user = (wintypes.FILETIME() for _ in range(4))
+    if _process_api.GetProcessTimes(handle, byref(created), byref(exited), byref(kernel), byref(user)):
+        return (created.dwHighDateTime << 32) | created.dwLowDateTime
+    return None
+
+
+def desktop_pid_create_time(pid) -> int | None:
+    handle = _process_api.OpenProcess(0x1000, False, int(pid))
+    if not handle:
+        return None
+    try:
+        return _creation_time(handle)
+    finally:
+        _process_api.CloseHandle(handle)
+
+
+def _terminate_verified_pid(pid: int, started: int | None) -> bool:
+    """只在同一句柄上核实创建时间并结束进程，禁止用现查时间代替启动记录。"""
+    if not started:
+        logger.error(f'缺少创建时间，拒绝结束桌面进程 PID={pid}')
+        return False
+    # PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_TERMINATE
+    handle = _process_api.OpenProcess(0x1001, False, pid)
+    if not handle:
+        return False
+    try:
+        if _creation_time(handle) != started:
+            logger.error(f'无法确认原桌面进程身份，拒绝结束 PID={pid}')
+            return False
+        return bool(_process_api.TerminateProcess(handle, 0))
+    finally:
+        _process_api.CloseHandle(handle)
 
 
 def desktop_pid_alive(pid) -> bool:
@@ -643,19 +690,18 @@ def desktop_pid_alive(pid) -> bool:
         pid_int = int(str(pid))
     except (TypeError, ValueError):
         return False
-    kernel32 = ctypes.windll.kernel32
     # PROCESS_QUERY_LIMITED_INFORMATION(0x1000)，比 QUERY_INFORMATION 权限要求更低
-    handle = kernel32.OpenProcess(0x1000, False, pid_int)
+    handle = _process_api.OpenProcess(0x1000, False, pid_int)
     if not handle:
-        # 打不开通常就是进程已退出；权限不足时也走这里，交给窗口检查兜底
-        return False
+        # 仅 ERROR_INVALID_PARAMETER 表示 PID 不存在，拒绝访问不能当作已退出。
+        return ctypes.get_last_error() != 87
     try:
-        code = ctypes.c_ulong()
-        if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):
+        code = wintypes.DWORD()
+        if not _process_api.GetExitCodeProcess(handle, byref(code)):
             return True
         return code.value == 259  # STILL_ACTIVE
     finally:
-        kernel32.CloseHandle(handle)
+        _process_api.CloseHandle(handle)
 
 
 def desktop_game_exe(root) -> str:
@@ -673,21 +719,47 @@ def desktop_game_exe(root) -> str:
     return ''
 
 
+def _serialized_launch(function):
+    """启动按钮与任务进程共享安装目录锁，认领和写回档案都在锁内完成。"""
+    @wraps(function)
+    def guarded(owner, *args, **kwargs):
+        config = getattr(owner, 'config', None) or owner
+        settings = getattr(config.script, 'desktop', None)
+        if not settings or not settings.enable:
+            return function(owner, *args, **kwargs)
+        root = desktop_install_root(settings.game_path)
+        if not root:
+            return function(owner, *args, **kwargs)
+        key = re.sub(r'[\\/:]+', '_', os.path.normcase(str(Path(root).resolve())))
+        folder = Path.cwd() / 'data' / 'desktop' / 'locks'
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            lock = FileLock(str(folder / f'{key}.lock'), timeout=120)
+            lock.acquire()
+        except (OSError, Timeout) as e:
+            logger.error(f'获取桌面客户端启动锁失败: {e}')
+            return False
+        try:
+            return function(owner, *args, **kwargs)
+        finally:
+            lock.release()
+    return guarded
+
+
 def desktop_spawn_client(exe: str, root: str, profile=None, timeout: int = 90,
                          attempt: int = 1, on_bound=None):
-    """启动客户端并等其窗口就绪；返回 (bound_pid, spawned_pids)，Popen 失败返回 None。
+    """启动客户端并等其窗口就绪，返回 (绑定 PID, {PID: 创建时间})，启动失败返回 None。
 
     profile 非空时按档案隔离启动：cwd=档案目录（游戏数据 <cwd>\Documents 独立），
     env 的 USERPROFILE 指向档案内假主目录（SDK 账号库 Netease\\Mpay 独立）。
-    on_bound(pid, hwnd) 在窗口就绪时回调，供调用方绑定自己的实例状态。
+    on_bound(pid, hwnd, started=创建时间) 在窗口就绪时回调，绑定本轮确认的进程身份。
 
     多开窗口归属靠匿名 Job（见 _desktop_attach_job）：没有它，并发启动的实例会把
-    别人刚出现的窗口绑走——实测 4/4 复现。Job 不可用时退回旧宽松匹配（新出现 +
-    exe 归属），单开场景不受影响。
+    别人刚出现的窗口绑走。Job 不可用时仅无档案的单开允许按新窗口和 exe 归属匹配。
     """
     before_pids = {w['pid'] for w in list_desktop_windows()}
     logger.info(f'启动桌面客户端（第 {attempt} 轮）: {exe}')
-    spawned = set()
+    spawned = {}
     # 档案隔离：cwd 决定游戏数据根，env 决定 SDK 账号库落点
     cwd = str(profile) if profile is not None else root
     env = desktop_profile_env(Path(profile)) if profile is not None else None
@@ -696,13 +768,16 @@ def desktop_spawn_client(exe: str, root: str, profile=None, timeout: int = 90,
     try:
         proc = subprocess.Popen([exe], cwd=cwd, env=env,
                                 creationflags=getattr(subprocess, 'CREATE_NEW_PROCESS_GROUP', 0))
-        spawned.add(proc.pid)
+        spawned[proc.pid] = desktop_pid_create_time(proc.pid)
     except Exception as e:
         logger.error(f'启动桌面客户端失败: {e}')
         return None
 
     job = _desktop_attach_job(proc.pid)
     try:
+        if profile is not None and not job:
+            logger.error('无法确认多开进程归属，拒绝认领其他实例的窗口')
+            return 0, spawned
         deadline = time.time() + timeout
         stable_hwnd = 0
         stable_count = 0
@@ -712,11 +787,16 @@ def desktop_spawn_client(exe: str, root: str, profile=None, timeout: int = 90,
             # 匹配标题的新窗口都会成为候选，按 exe 归属收口，避免绑到别的进程。
             # Job 可用时再按「本轮启动的进程树」精确收口（多开必需）
             job_pids = _desktop_job_member_pids(job) if job else set()
+            for pid in job_pids:
+                if pid not in spawned:
+                    spawned[pid] = desktop_pid_create_time(pid)
             candidates = [w for w in list_desktop_windows()
                           if _desktop_pid_under_root(w['pid'], root)
-                          and (w['pid'] in job_pids if job_pids
+                          and (w['pid'] in job_pids if job
                                else w['pid'] not in before_pids)]
-            if candidates:
+            if not candidates:
+                stable_count = 0
+            else:
                 candidate = candidates[0]
                 if candidate['hwnd'] == stable_hwnd:
                     stable_count += 1
@@ -727,9 +807,14 @@ def desktop_spawn_client(exe: str, root: str, profile=None, timeout: int = 90,
                     # 同一 PID 可能还带着启动器残留窗口（客户区极小），句柄统一取
                     # 客户区最大者，否则截图会绑到残壳上（BitBlt 取不到画面）
                     hwnd = _desktop_best_window(candidate['pid'], candidate['hwnd'])
+                    pid = candidate['pid']
+                    started = desktop_pid_create_time(pid)
+                    if not started or spawned.get(pid, started) != started:
+                        logger.error(f'窗口进程身份不明或已变更，拒绝绑定 PID={pid}')
+                        return 0, spawned
+                    spawned[pid] = started
                     if on_bound is not None:
-                        on_bound(candidate['pid'], hwnd)
-                    spawned.add(candidate['pid'])
+                        on_bound(pid, hwnd, started=started)
                     logger.info(f'桌面客户端已启动并就绪 PID={candidate["pid"]}')
                     # 到这里启动就完成了：进程在跑、窗口句柄已绑定。
                     # MPay 登录弹窗与进游戏属于登录流程，由 Restart 的 app_handle_login
@@ -744,6 +829,7 @@ def desktop_spawn_client(exe: str, root: str, profile=None, timeout: int = 90,
             ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(job))
 
 
+@_serialized_launch
 def desktop_launch_instance(config) -> bool:
     """「启动实例」按钮的落地动作：按 config.script.desktop 参数拉起一个客户端实例。
 
@@ -779,11 +865,14 @@ def desktop_launch_instance(config) -> bool:
     # 绑定瞬间（on_bound）就改，与 Device 流程同一时机
     result = desktop_spawn_client(
         exe, root, profile,
-        on_bound=lambda pid, hwnd: desktop_rename_window(hwnd, config))
+        on_bound=lambda pid, hwnd, started: desktop_rename_window(hwnd, config))
     if result is None:
         return False
     bound_pid, spawned = result
     if not bound_pid:
+        for pid, started in spawned.items():
+            if desktop_pid_alive(pid):
+                _terminate_verified_pid(pid, started)
         logger.error('客户端已启动但未识别到游戏窗口')
         return False
     # 状态文件供 worker 认领；PID 不写配置，只活在这里与运行时
@@ -1155,6 +1244,7 @@ class DesktopWindow:
         """解析桌面客户端安装目录：优先 script.desktop.game_path 配置，其次自动发现。"""
         return desktop_install_root(getattr(self.config.script.desktop, 'game_path', ''))
 
+    @_serialized_launch
     def launch_desktop_client(self, timeout: int = 90) -> bool:
         """自动启动桌面客户端并绑定新窗口的 PID/HWND，成功返回 True。
 
@@ -1178,6 +1268,15 @@ class DesktopWindow:
             logger.error(f'未找到游戏程序（bin\\onmyoji.exe 或 Launch.exe）：{root}')
             return False
         profile = self.desktop_profile_dir()
+        # 等锁时按钮或其他任务可能已启动实例，先重新认领，避免重复拉起。
+        existing_pid, hwnd = self._desktop_locate_window()
+        if existing_pid:
+            if not hwnd:
+                if not self._desktop_wait_window_ready(existing_pid):
+                    return False
+                hwnd = find_desktop_window_by_pid(existing_pid, self._desktop_titles())
+            self.desktop_bind_pid(existing_pid, hwnd, just_launched=False)
+            return True
         if profile is not None:
             try:
                 desktop_prepare_profile_if_needed(profile, root)
@@ -1197,13 +1296,12 @@ class DesktopWindow:
                 # 真正的游戏窗口进程后自己继续存活（实测启动器 8932 派生窗口进程 6816，
                 # 89 线程 42s CPU 却无窗口）。OAS 靠枚举窗口只绑到窗口进程，关闭时若只杀
                 # 它，启动器就成了无主残留。这里留档，交给 desktop_stop_client 一并清理
-                self._desktop_spawned_pids = set(spawned_pid)
+                self._desktop_spawned_pids = spawned_pid
                 return True
-            if attempt == 1:
-                # 只杀本轮确切启动的进程：绑定阶段就失败时 root_handle 仍是上一次的陈旧
-                # PID，直接调 desktop_force_kill 会误杀（PID 可能已被系统复用）
-                logger.warning('第 1 轮启动未就绪，清理本轮客户端后重试')
-                self._desktop_kill_pids(spawned_pid)
+            logger.warning(f'第 {attempt} 轮启动未就绪，清理本轮客户端')
+            if not self._desktop_kill_pids(spawned_pid):
+                logger.error('本轮进程未能安全清理，停止重试以免重复启动')
+                return False
         logger.error('桌面客户端连续 2 轮启动均未就绪，请检查客户端状态与机器负载')
         return False
 
@@ -1229,35 +1327,28 @@ class DesktopWindow:
         except Exception as e:
             logger.warning(f'摆放多开窗口失败 (hwnd={hwnd}): {e}')
 
-    def _desktop_kill_pids(self, pids) -> None:
-        """强杀指定 PID 集合（本轮启动失败的清理），逐个容错并验证真的退出。"""
-        kernel32 = ctypes.windll.kernel32
+    def _desktop_kill_pids(self, pids) -> bool:
+        """按启动时记录的身份清理本轮进程，逐个验证是否已退出。"""
+        cleared = True
         wait = self._desktop_close_wait_seconds()
-        for pid in pids:
-            try:
-                pid_int = int(pid)
-            except (TypeError, ValueError):
-                continue
+        for pid, started in pids.items():
             for attempt in range(1, DESKTOP_KILL_ATTEMPTS + 1):
-                # PROCESS_TERMINATE(0x0001)
-                handle = kernel32.OpenProcess(0x0001, False, pid_int)
-                if not handle:
-                    # 进程已自行退出
+                if not desktop_pid_alive(pid):
                     break
-                try:
-                    kernel32.TerminateProcess(handle, 0)
-                    logger.info(f'清理桌面客户端 PID={pid_int}')
-                finally:
-                    kernel32.CloseHandle(handle)
-                # 杀完必须确认进程真的没了，被拒或正在退出都会让下一轮启动撞上残留
-                if self._desktop_wait_pid_gone(pid_int, wait):
+                if not _terminate_verified_pid(pid, started):
+                    if desktop_pid_alive(pid):
+                        logger.error(f'无法安全清理桌面进程 PID={pid}')
+                        cleared = False
                     break
-                logger.warning(f'桌面客户端 PID={pid_int} 强杀后仍存活，重试 '
+                if self._desktop_wait_pid_gone(pid, wait):
+                    break
+                logger.warning(f'桌面客户端 PID={pid} 强杀后仍存活，重试 '
                                f'({attempt}/{DESKTOP_KILL_ATTEMPTS})')
             else:
-                logger.error(f'桌面客户端 PID={pid_int} 无法清理，可能需要手动结束进程')
+                cleared = False
+                logger.error(f'桌面客户端 PID={pid} 无法清理，可能需要手动结束进程')
         # 等窗口真的消失，避免残留窗口干扰下一轮的新窗口识别
-        self._desktop_wait_closed(wait)
+        return self._desktop_wait_closed(wait) and cleared
 
     def _desktop_wait_pid_gone(self, pid, wait: float) -> bool:
         """在 wait 秒内等待指定进程退出，返回是否已退出。"""
@@ -1321,7 +1412,7 @@ class DesktopWindow:
                            f'无法区分归属，将重新拉起一个实例')
         return None, 0
 
-    def desktop_bind_pid(self, pid, hwnd=0, just_launched=True) -> None:
+    def desktop_bind_pid(self, pid, hwnd=0, just_launched=True, started=None) -> None:
         """把运行时 PID/HWND 绑定到实例；PID 不写配置，只进档案状态文件。
 
         PID 每次重启都会变，落配置只会认领一个死进程；配了档案目录时写
@@ -1331,6 +1422,16 @@ class DesktopWindow:
         just_launched=True 表示窗口是本轮新拉起的，必然未登录；
         False 表示认领已存在的窗口，登录态由 find_desktop_login_popup() 实测判断。
         """
+        if started is None:
+            started = desktop_pid_create_time(pid)
+        if not started:
+            raise RequestHumanTakeover(f'无法确认桌面客户端进程身份，拒绝绑定 PID={pid}')
+        profile = self.desktop_profile_dir()
+        if not just_launched and profile is not None:
+            # 等待窗口期间原实例可能退出，不能把同号的新进程写回旧档案。
+            if _desktop_instance_pid(profile, self.config.script.desktop.game_path) != int(pid):
+                raise RequestHumanTakeover(f'档案对应的桌面进程已变更，拒绝认领 PID={pid}')
+        self._desktop_bound_started = started
         self.root_handle = str(pid)
         if hwnd:
             self.root_handle_num = hwnd
@@ -1361,7 +1462,7 @@ class DesktopWindow:
         # 客户端已拉起，强制保持显示器常亮（线程级状态，随客户端关闭解除）
         desktop_keep_screen_on(True)
         # 档案状态文件：下次启动凭它认领「这个档案的实例是哪个 PID」
-        desktop_write_instance_state(self.desktop_profile_dir(), pid)
+        desktop_write_instance_state(profile, pid)
         logger.info(f'桌面客户端已绑定: PID={pid}, hwnd={hwnd}')
 
     def _desktop_send_enter(self, hwnd) -> None:
@@ -1427,8 +1528,7 @@ class DesktopWindow:
             self._reset_desktop_handle_state()
             desktop_clear_instance_state(self.desktop_profile_dir())
             # 窗口进程已没了也要收启动器：它无窗口，只看窗口永远发现不了
-            self._desktop_kill_spawned_leftovers(pid)
-            return True
+            return self._desktop_kill_spawned_leftovers(pid)
 
         wait = self._desktop_close_wait_seconds()
         released = False
@@ -1448,8 +1548,9 @@ class DesktopWindow:
             logger.error(f'桌面客户端 PID={pid} 在以下操作后仍未释放 '
                          f'{DESKTOP_KILL_ATTEMPTS} force kill attempts, manual cleanup needed')
         self._reset_desktop_handle_state()
-        # 实例已终结（或杀而不死），档案状态文件不能再指着一个死 PID
-        desktop_clear_instance_state(self.desktop_profile_dir())
+        # 没能确认退出时保留档案，避免下一次启动丢失还活着的实例。
+        if released:
+            desktop_clear_instance_state(self.desktop_profile_dir())
         # 无论窗口进程是否关掉，本轮自己拉起的启动器都要一并收掉
         leftovers_cleared = self._desktop_kill_spawned_leftovers(pid)
         return released and leftovers_cleared
@@ -1471,15 +1572,13 @@ class DesktopWindow:
         except (TypeError, ValueError):
             bound = None
         # 已绑定的那个由主流程负责，这里只收剩下的
-        leftovers = {p for p in spawned if p != bound and desktop_pid_alive(p)}
-        self._desktop_spawned_pids = set()
+        leftovers = {p: started for p, started in spawned.items() if p != bound and desktop_pid_alive(p)}
+        self._desktop_spawned_pids = {}
         if not leftovers:
             return True
         logger.info(f'清理本次启动残留的客户端进程（启动器）: {sorted(leftovers)}')
-        self._desktop_kill_pids(leftovers)
-        still = {p for p in leftovers if desktop_pid_alive(p)}
-        if still:
-            logger.error(f'客户端启动器进程无法清理: {sorted(still)}，可能需要手动结束')
+        if not self._desktop_kill_pids(leftovers):
+            self._desktop_spawned_pids = leftovers
             return False
         return True
 
@@ -1503,24 +1602,15 @@ class DesktopWindow:
             return 10
 
     def desktop_force_kill(self) -> None:
-        """强杀桌面客户端进程（WM_CLOSE 超时未退出的兜底）。"""
+        """按绑定时的身份结束桌面客户端，退出结果由调用方复核。"""
         pid = getattr(self, 'root_handle', None)
         try:
             pid_int = int(str(pid))
         except (TypeError, ValueError):
             logger.error(f'无效的桌面客户端 PID: {pid}，跳过强制结束')
             return
-        kernel32 = ctypes.windll.kernel32
-        # PROCESS_TERMINATE(0x0001)
-        handle = kernel32.OpenProcess(0x0001, False, pid_int)
-        if not handle:
-            # 进程已自行退出
-            return
-        try:
-            kernel32.TerminateProcess(handle, 0)
+        if _terminate_verified_pid(pid_int, getattr(self, '_desktop_bound_started', None)):
             logger.info(f'桌面客户端 PID={pid_int} 已强制结束')
-        finally:
-            kernel32.CloseHandle(handle)
 
     def desktop_window_restore_if_minimized(self, wait: float = 3.0) -> bool:
         """桌面窗口被最小化（用户误操作）时还原并等待客户区恢复，返回是否发生过还原。
