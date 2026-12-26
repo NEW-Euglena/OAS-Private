@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import codecs
 import json
 import re
 from dataclasses import dataclass
@@ -599,15 +600,17 @@ class LogBrowserService:
             "has_more": has_more,
         }
 
-    def get_error_detail(self, error_id: str, log_limit_bytes: int = DEFAULT_ERROR_LOG_LIMIT_BYTES) -> dict[str, Any]:
+    def get_error_detail(self, error_id: str, log_limit_bytes: int = DEFAULT_ERROR_LOG_LIMIT_BYTES,
+                         log_offset_bytes: int | None = None) -> dict[str, Any]:
         """读取单个错误日志目录详情。
 
         Args:
             error_id: 错误目录名, 支持新格式 `<script_name>_<timestamp_ms>` 和旧格式 `<timestamp_ms>`。
             log_limit_bytes: `log.txt` 最多返回的字节数。
+            log_offset_bytes: 从此字节开始连续读取，省略时保留错误现场的首尾。
 
         Returns:
-            错误元信息、脱敏日志内容和截图元信息列表。
+            错误元信息、日志正文和截图元信息列表。
 
         Raises:
             LogServiceError: 当目录不存在、目录名非法或字节上限越界时抛出。
@@ -619,7 +622,9 @@ class LogBrowserService:
                 f"log_limit_bytes must be in 1..{MAX_ERROR_LOG_LIMIT_BYTES}",
             )
         info = self._get_error_info(error_id)
-        log_payload = self._read_error_text(info.path / "log.txt", log_limit_bytes)
+        log_payload = self._read_error_text(
+            ensure_child_path(info.path, info.path / "log.txt"), log_limit_bytes, log_offset_bytes
+        )
         images = [self._image_item(info, path) for path in sorted(info.path.glob("*.png"), key=lambda item: item.name)]
         return {
             "id": info.id,
@@ -1292,36 +1297,48 @@ class LogBrowserService:
         return datetime.fromtimestamp(timestamp_ms / 1000).astimezone().isoformat(timespec="milliseconds")
 
     @staticmethod
-    def _read_error_text(path: Path, limit_bytes: int) -> dict[str, Any]:
-        """按字节上限读取错误日志文本。
-
-        Args:
-            path: `log.txt` 路径。
-            limit_bytes: 最大读取字节数。
-
-        Returns:
-            日志文件名、内容、原始大小、限制值和截断标记。
-        """
-        if not path.exists() or not path.is_file():
-            return {
-                "file_name": "log.txt",
-                "content": "",
-                "size": 0,
-                "limit_bytes": limit_bytes,
-                "truncated": False,
-            }
-        size = path.stat().st_size
-        with path.open("rb") as file:
-            data = file.read(limit_bytes + 1)
-        truncated = len(data) > limit_bytes
-        if truncated:
-            data = data[:limit_bytes]
+    def _read_error_text(path: Path, limit_bytes: int, offset: int | None = None) -> dict[str, Any]:
+        """首尾预览兼容旧前端，分段读取只在 UTF-8 字符边界推进。"""
+        size = path.stat().st_size if path.is_file() else 0
+        if offset is not None and (not 0 <= offset <= size or limit_bytes < 4):
+            raise LogServiceError(422, "LOG_RANGE_INVALID", "Invalid error log offset or chunk limit")
+        start = offset or 0
+        next_offset = None
+        content = ""
+        if size:
+            with path.open("rb") as file:
+                if offset is None and size > limit_bytes:
+                    # 旧版只展示一页。任务标题在开头，异常类型和堆栈通常在末尾。
+                    marker = "\n……中间日志已省略……\n".encode()
+                    if limit_bytes < len(marker) + 32:
+                        marker = b""
+                    head = min(8192, (limit_bytes - len(marker)) // 4)
+                    tail = limit_bytes - len(marker) - head
+                    first = file.read(head)
+                    file.seek(size - tail)
+                    content = (first + marker + file.read(tail)).decode("utf-8", errors="ignore")
+                else:
+                    file.seek(start)
+                    length = min(limit_bytes, size - start)
+                    data = file.read(length)
+                    if len(data) != length:
+                        raise LogServiceError(409, "LOG_CURSOR_STALE", "Error log changed during read")
+                    if start and data and data[0] & 0xc0 == 0x80:
+                        raise LogServiceError(422, "LOG_RANGE_INVALID", "Offset is inside a UTF-8 character")
+                    decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+                    content = decoder.decode(data, final=start + len(data) == size)
+                    end = start + len(data) - len(decoder.getstate()[0])
+                    if end < size:
+                        next_offset = end
         return {
             "file_name": "log.txt",
-            "content": data.decode("utf-8", errors="ignore"),
+            "content": content,
             "size": size,
             "limit_bytes": limit_bytes,
-            "truncated": truncated,
+            "truncated": start > 0 or size > limit_bytes,
+            "has_tail": next_offset is None,
+            "offset": offset,
+            "next_offset": next_offset,
         }
 
     @staticmethod

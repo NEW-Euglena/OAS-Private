@@ -97,7 +97,10 @@ class ErrorLogText(BaseModel):
     content: str = Field(description="日志文本内容")
     size: int = Field(description="log.txt 原始字节数")
     limit_bytes: int = Field(description="本次读取使用的字节上限")
-    truncated: bool = Field(description="日志内容是否因超过 limit_bytes 被截断")
+    truncated: bool = Field(description="本次响应是否仅包含日志的一部分")
+    has_tail: bool = Field(description="是否包含日志末尾")
+    offset: int | None = Field(default=None, description="分段读取的起始字节，首尾预览为 null")
+    next_offset: int | None = Field(default=None, description="下一段起始字节，读到末尾为 null")
 
 
 class ErrorImageInfo(BaseModel):
@@ -162,10 +165,11 @@ async def get_error_log_detail(
         le=MAX_ERROR_LOG_LIMIT_BYTES,
         description="log.txt 最多返回的字节数",
     ),
+    log_offset_bytes: int | None = Query(default=None, ge=0, description="续读位置，省略时预览首尾"),
 ):
     """查询单个错误目录的详情。"""
     try:
-        return log_browser_service.get_error_detail(error_id, log_limit_bytes=log_limit_bytes)
+        return log_browser_service.get_error_detail(error_id, log_limit_bytes, log_offset_bytes)
     except LogServiceError as exc:
         _raise_log_error(exc)
 
