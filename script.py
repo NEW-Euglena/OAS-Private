@@ -331,8 +331,9 @@ class Script:
             bool: True if wait finished, False if config changed.
         """
         future = future + timedelta(seconds=1)
-        self.config.start_watching()
         while 1:
+            if self.config.should_reload():
+                return False
             if datetime.now() > future:
                 return True
             # if self.stop_event is not None:
@@ -345,8 +346,6 @@ class Script:
 
             cooperation = self.__dict__.get('_cooperation')
             if cooperation is not None and cooperation.requested():
-                return False
-            if self.config.should_reload():
                 return False
 
     def _hoard_next_task(self, task, now: datetime):
@@ -467,6 +466,10 @@ class Script:
             if self._error_restart_pending:
                 return 'Restart'
             cooperation = self.__dict__.get('_cooperation')
+            # 重建配置后先记录版本再读取，不能在返回庭院等准备完成后重置监听。
+            if self.config.start_mtime is None or self.config.should_reload():
+                self.config.start_watching()
+                self.config.reload()
             wake_task = cooperation.wake_next(self.config) if cooperation is not None else None
             task = self.config.get_next()
             now = datetime.now()
@@ -725,7 +728,7 @@ class Script:
             try:
                 # config 可能被重建，每次循环重新挂载现有协同实例。
                 self.ensure_cooperation_runtime()
-                # Get task
+                self.config.start_watching()
                 self.config.reload()
                 configure_ocr_debug(self.config_name, self.config.model.global_game.ocr_debug)
                 self.config.update_scheduler()
