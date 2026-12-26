@@ -156,7 +156,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 self.set_next_run(task='KekkaiUtilize', target=next_time)
                 return True
             if not self.goto_page(page_guild_realm_utilize):
-                logger.info('[结界蹭卡] 进入蹭卡界面失败，退出')
+                self._record_utilize_failure('进入蹭卡界面失败')
+                if self.utilize_terminal_failure:
+                    return False
+                continue
             # 开始执行寄养
             self.run_utilize(con.select_friend_list, con.shikigami_class, con.shikigami_order)
             # 无论寄养成功还是失败，都先退出好友结界；终止失败时不能把
@@ -342,24 +345,35 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         :return:
         """
         logger.info('[结界蹭卡] 切换好友列表: %s', friend)
-        if friend == SelectFriendList.SAME_SERVER:
-            check_image = self.I_UTILIZE_FRIEND_GROUP
-        else:
-            check_image = self.I_UTILIZE_ZONES_GROUP
-
-        timer_click = Timer(1)
-        timer_click.start()
-        while 1:
-            self.screenshot()
-            if self.appear(check_image):
-                break
-            if timer_click.reached():
-                timer_click.reset()
-                x, y = check_image.coord()
-                self.device.click(x=x, y=y, control_name=check_image.name)
+        target, other = self.I_UTILIZE_FRIEND_GROUP, self.I_UTILIZE_ZONES_GROUP
         if friend == SelectFriendList.DIFFERENT_SERVER:
-            time.sleep(1)
-        time.sleep(0.5)
+            target, other = other, target
+
+        deadline = Timer(6).start()
+        recovered = False
+        clicks = 0
+        while not deadline.reached():
+            self.screenshot()
+            if self.appear(self.I_CHECK_FRIENDS):
+                if recovered:
+                    break
+                logger.warning('[结界蹭卡] 误入好友聊天页，重新导航至寄养列表')
+                recovered = True
+                try:
+                    if not self.goto_page(page_guild_realm_utilize, skip_first_screenshot=False):
+                        break
+                except (GamePageUnknownError, GameStuckError):
+                    break
+                deadline.reset()
+                continue
+            if self.appear(target):
+                time.sleep(1.5 if friend == SelectFriendList.DIFFERENT_SERVER else 0.5)
+                return True
+            # 只有另一分组确实选中时才点击，切页动画期间只等新截图。
+            if clicks < 3 and self.appear(other) and self.click(target, interval=1):
+                clicks += 1
+        logger.warning(f'[结界蹭卡] 未确认切换至 {friend.value}，停止本轮选卡')
+        return False
 
     @property
     def _utilize_thresholds(self) -> dict[str, int]:
@@ -461,18 +475,14 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             raise ValueError('Unknown utilize rule')
         return result
 
-    def _reset_utilize_friend_list(self, friend: SelectFriendList) -> None:
+    def _reset_utilize_friend_list(self, friend: SelectFriendList) -> bool:
         """刷新好友列表并回到所选分组的顶部。"""
-        if friend == SelectFriendList.SAME_SERVER:
-            self.switch_friend_list(SelectFriendList.SAME_SERVER)
-            self.swipe(self.S_U_END, interval=3)
-            self.switch_friend_list(SelectFriendList.DIFFERENT_SERVER)
-            self.switch_friend_list(SelectFriendList.SAME_SERVER)
-        else:  # 跨区必须切换两次，否则结界卡不会刷新到顶部
-            self.switch_friend_list(SelectFriendList.DIFFERENT_SERVER)
-            self.swipe(self.S_U_END, interval=3)
-            self.switch_friend_list(SelectFriendList.SAME_SERVER)
-            self.switch_friend_list(SelectFriendList.DIFFERENT_SERVER)
+        if not self.switch_friend_list(friend):
+            return False
+        self.swipe(self.S_U_END, interval=3)
+        other = (SelectFriendList.DIFFERENT_SERVER if friend == SelectFriendList.SAME_SERVER
+                 else SelectFriendList.SAME_SERVER)
+        return self.switch_friend_list(other) and self.switch_friend_list(friend)
 
     def _record_utilize_failure(
         self,
@@ -510,7 +520,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         if self.utilize_failed_count < 3:
             return False
 
-        message = '连续3次蹭卡失败，目标结界视为已经被蹭，任务失败，10分钟后重试'
+        message = f'连续3次蹭卡失败，{reason}，10分钟后重试'
         logger.error(message)
         self.push_notify(content=message)
         self.set_next_run(
@@ -600,7 +610,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         for index, target_friend in enumerate(friend_groups, start=1):
             priority_text = '优先' if index == 1 else '备选'
             logger.hr(f'{priority_text}好友分组: {target_friend.value}', 2)
-            self._reset_utilize_friend_list(target_friend)
+            if not self._reset_utilize_friend_list(target_friend):
+                return self._record_utilize_failure('未能复位寄养好友列表')
             if self.utilize_lazy_mode_active:
                 select_result = self._select_lazy_resource_card(target_friend)
             else:
@@ -808,7 +819,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             '当前优先分组已确认没有五星以上目标，'
             '复位列表并回退选择四星卡'
         )
-        self._reset_utilize_friend_list(friend)
+        if not self._reset_utilize_friend_list(friend):
+            return False
         if self._locate_lazy_four_star_card():
             return True
         logger.warning('已发现四星目标，但复位后重新定位失败')
@@ -931,7 +943,8 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             logger.info(f'🎯 最优决策: {card_type}@{card_value}')
             # 扫描过程中最后点击的卡不一定是最高值。回到当前好友分组顶部，
             # 在同一次选卡流程内按 OCR 数值重新定位，避免拿记录值冒充选择状态。
-            self._reset_utilize_friend_list(friend)
+            if not self._reset_utilize_friend_list(friend):
+                return False
             if self._locate_recorded_resource_card(card_type, card_value):
                 logger.info(f'✅ 已重新选中最优结界卡: {card_type}@{card_value}')
                 return True
