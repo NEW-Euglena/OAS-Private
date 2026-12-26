@@ -8,6 +8,35 @@ from tasks.DemonEncounter.script_task import ScriptTask
 
 
 class DemonEncounterChallengeCountTests(unittest.TestCase):
+    def test_auto_ready_direct_result_and_reward(self):
+        t = ScriptTask.__new__(ScriptTask)
+        t.conf = SimpleNamespace(best_demon_boss_config=SimpleNamespace())
+        t.device = Mock()
+        frames = iter([None, t.I_BOSS_FIRE, t.I_BOSS_GATHER, t.I_DE_WIN, t.I_REWARD, t.I_DE_LOCATION, None])
+        t.screenshot = lambda: setattr(t.device, 'image', next(frames))
+        t.appear = lambda rule, **kwargs: rule is t.device.image
+        t.wait_until_appear = Mock(side_effect=AssertionError('结算时不应等待准备按钮'))
+        t.appear_then_click = Mock(return_value=False)
+        t.click = Mock(return_value=True)
+        t.run_general_battle = Mock()
+        with patch('tasks.DemonEncounter.script_task.time.sleep'), \
+             patch.object(t.O_DE_CHALLENGE_COUNT, 'ocr', return_value=(0, 0, 1)):
+            t.execute_boss()
+        self.assertEqual(t.click.call_args_list, [call(t._result_exclude_click, interval=0.8),
+                                                  call(t._reward_exclude_click, interval=0.8)])
+        t.run_general_battle.assert_not_called()
+
+    def test_evaluation_panel_still_checks_title_and_exits_to_map(self):
+        t = ScriptTask.__new__(ScriptTask)
+        t.device = Mock(image=t.I_BOSS_DONE_CHECK)
+        t.appear = lambda rule: rule is t.device.image
+        t.click = Mock(return_value=True)
+        t.screenshot = lambda: setattr(t.device, 'image', t.I_DE_LOCATION)
+        with patch.object(t.O_BOSS_RESULT_TITLE, 'ocr', return_value='通关 评价') as title:
+            self.assertTrue(t._finish_boss_result())
+        title.assert_called_once()
+        t.click.assert_called_once()
+
     def test_entry_checks_use_a_new_frame_for_each_read(self):
         cases = (
             ('首帧仍有次数', [(1, 0, 1)], True),

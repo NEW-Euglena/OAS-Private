@@ -227,7 +227,8 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             refresh_timer = Timer(280)
             while True:
                 self.screenshot()
-                if self.appear(self.I_BOSS_DONE_CHECK):
+                # 自动准备可能直接跳到胜利或奖励页，交给有时限的收尾流程。
+                if self.appear(self.I_BOSS_DONE_CHECK) or self.appear(self.I_DE_WIN) or self.appear(self.I_REWARD):
                     break
                 if self.appear(self.I_BOSS_GATHER):
                     if not refresh_timer.started() or refresh_timer.reached():
@@ -267,11 +268,20 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
     def _finish_boss_result(self):
         """主动关闭胜利评价面板并返回地图，避免等待被面板遮挡的集结页。"""
         deadline = time.monotonic() + 60
+        first_frame = True
         while time.monotonic() < deadline:
-            self.screenshot()
+            if not first_frame:
+                self.screenshot()
+            first_frame = False
             if self._boss_result_visible():
                 logger.info('[逢魔] 首领胜利评价面板可见，点击结算区域关闭')
                 self.click(settlement_random_click(), interval=0.8)
+                continue
+            if self.appear(self.I_REWARD):
+                self.click(self._reward_exclude_click, interval=0.8)
+                continue
+            if self.appear(self.I_DE_WIN):
+                self.click(self._result_exclude_click, interval=0.8)
                 continue
             if self.appear(self.I_DE_LOCATION):
                 logger.info('[逢魔] 首领结算完成: 已回到封魔地图')
