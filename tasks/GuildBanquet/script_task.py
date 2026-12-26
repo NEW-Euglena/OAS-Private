@@ -20,6 +20,26 @@ class ScriptTask(GameUi, GuildBanquetAssets):
         """寮界面是否存在宴会集结标志，兼容第二种旗帜"""
         return self.appear(self.I_BANQUET_FLAG) or self.appear(self.I_BANQUET_FLAG_2)
 
+    def _banquet_ended(self) -> bool:
+        """只统计寮页面上连续缺旗的时长，网络等待或切页会中断计时。"""
+        start = previous = time.monotonic()
+        while True:
+            page = self.get_current_page()
+            if self._banquet_flag_visible():
+                return False
+            if page != pages.page_guild:
+                self.goto_page(pages.page_guild)
+                return False
+            now = time.monotonic()
+            if now - previous > 2:
+                return False
+            if now - start >= 5:
+                return True
+            previous = now
+            self.device.stuck_record_clear()
+            time.sleep(0.5)
+            self.screenshot()
+
     def run(self):
         if not self.check_date(datetime.now()):
             logger.warning("[寮宴会] 寮宴会当前未开放")
@@ -44,13 +64,18 @@ class ScriptTask(GameUi, GuildBanquetAssets):
         wait_interval_seconds = 6
         start_banquet_time = datetime.now()
         exp_full_appeared = False
+        finished = False
         while True:
             self.screenshot()
             if datetime.now() - start_banquet_time > timedelta(seconds=max_wait_seconds):
                 logger.info('[寮宴会] 寮宴会等待超时，退出')
                 break
             if not self._banquet_flag_visible():
-                logger.info("[寮宴会] 寮宴会结束，退出")
+                exp_full_appeared = False
+                if not self._banquet_ended():
+                    continue
+                logger.info("[寮宴会] 寮页面连续五秒未见宴会标志，退出")
+                finished = True
                 break
             logger.attr(f'{(datetime.now()-start_banquet_time).seconds}s',"宴会进行中，等待...")
             if self.config.guild_banquet.guild_banquet_config.auto_switch_shikigami:
@@ -63,7 +88,7 @@ class ScriptTask(GameUi, GuildBanquetAssets):
                     exp_full_appeared = False
             self.device.stuck_record_clear()
             time.sleep(wait_interval_seconds)
-        self.set_next_run(task='GuildBanquet', server=False, target=self.get_next_dt(datetime.now(), True))
+        self.set_next_run(task='GuildBanquet', server=False, target=self.get_next_dt(datetime.now(), finished))
         self.goto_page(pages.page_main)
         raise TaskEnd
 

@@ -27,6 +27,8 @@ class TrueOrochiAssets:
 	C_ST_GREEN_7 = RuleClick(roi_front=(0,0,100,100), roi_back=(0,0,100,100), name="st_green_7")
 	# description 
 	C_ST_GREEN_MAIN = RuleClick(roi_front=(611,541,40,66), roi_back=(611,541,40,66), name="st_green_main")
+	# 探索地图玩法标签
+	C_ST_PLAY_TAB = RuleClick(roi_front=(1178,172,77,28), roi_back=(1178,172,77,28), name="st_play_tab")
 
 
 	# Image Rule Assets
@@ -58,10 +60,12 @@ class TrueOrochiAssets:
 	I_ST_CREATE_ROOM = RuleImage(roi_front=(528,482,223,62), roi_back=(528,482,223,62), threshold=0.8, method="Template matching", file="./tasks/TrueOrochi/st/st_st_create_room.png")
 	# 头像框 
 	I_ST_FRAME = RuleImage(roi_front=(571,442,135,65), roi_back=(571,442,135,65), threshold=0.8, method="Template matching", file="./tasks/TrueOrochi/st/st_st_frame.png")
+	# 玩法页真蛇入口
+	I_ST_MODULE = RuleImage(roi_front=(1111,322,84,22), roi_back=(1068,210,191,313), threshold=0.85, method="Template matching", file="./tasks/TrueOrochi/st/st_module.png")
+	# 玩法页御魂标题
+	I_ST_PLAY_TITLE = RuleImage(roi_front=(1073,214,40,32), roi_back=(1065,210,190,316), threshold=0.85, method="Template matching", file="./tasks/TrueOrochi/st/st_play_title.png")
 
 
 	# Ocr Rule Assets
 	# 本周剩余奖励次数 
 	O_TIMES = RuleOcr(roi=(461,388,40,26), area=(461,388,40,26), mode="DigitCounter", method="Default", keyword="", name="times")
-
-

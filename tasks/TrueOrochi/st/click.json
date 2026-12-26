@@ -46,5 +46,11 @@
     "roiFront": "611,541,40,66",
     "roiBack": "611,541,40,66",
     "description": "description"
+  },
+  {
+    "itemName": "st_play_tab",
+    "roiFront": "1178,172,77,28",
+    "roiBack": "1178,172,77,28",
+    "description": "探索地图玩法标签"
   }
 ]

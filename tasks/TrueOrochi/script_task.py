@@ -10,7 +10,7 @@ from module.base.timer import Timer
 from tasks.Orochi.page import page_orochi
 from tasks.Orochi.script_task import ScriptTask as OrochiScriptTask
 from tasks.Orochi.config import Layer
-from tasks.GameUi.page import page_main, page_soul_zones, page_shikigami_records
+from tasks.GameUi.page import page_exploration, page_main, page_soul_zones, page_shikigami_records
 from tasks.TrueOrochi.assets import TrueOrochiAssets
 
 
@@ -21,13 +21,38 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
         categories.add("orochi")
         return categories
 
+    def _weekly_entry_available(self) -> bool | None:
+        """在探索玩法页连续两帧核对入口，无法确认页面时返回未知。"""
+        self.goto_page(page_exploration)
+        previous = None
+        for attempt in range(4):
+            if attempt:
+                sleep(0.5)
+            self.screenshot()
+            if not self.appear(self.I_CHECK_EXPLORATION):
+                previous = None
+                continue
+            if not self.appear(self.I_ST_PLAY_TITLE):
+                self.click(self.C_ST_PLAY_TAB, interval=1)
+                previous = None
+                continue
+            visible = self.appear(self.I_ST_MODULE)
+            if visible == previous:
+                return visible
+            previous = visible
+        return None
+
     def run(self):
         conf = self.config.true_orochi.true_orochi_config
-        if conf.current_success >= 2:
-            # 超过两次就说明这周打完了没有必要再打了
+        available = self._weekly_entry_available()
+        if available is False or (available is None and conf.current_success >= 2):
             logger.warning('[真蛇] 本周次数已打完')
-            self.check_times(True)
+            self.check_times(True, exhausted=True)
+            self.goto_page(page_main)
             raise TaskEnd('TrueOrochi')
+        if conf.current_success >= 2:
+            logger.info('[真蛇] 玩法页仍有入口，进入后重新核对实际次数')
+            conf.current_success = 1
         self.goto_page(page_orochi)
         battle = self.check_true_orochi(True)
         if not battle:
@@ -79,7 +104,7 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
             if self.appear_then_click(self.I_ST_FIRE, interval=4):
                 # 修正已经挑战的次数, 注意这个是战斗开始之前的次数
                 current, current_success, total = self.O_TIMES.ocr(self.device.image)
-                if current_success < 0 or current_success > 2:
+                if total != 2 or current_success < 0 or current_success > 2:
                     continue
                 logger.info(f'当前: {current}, 当前成功: {current_success}, 总计: {total}')
                 conf.current_success = current_success
@@ -178,11 +203,11 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
             self.screenshot()
         return self.appear(self.I_FIND_TS)
 
-    def check_times(self, battle: bool):
+    def check_times(self, battle: bool, exhausted: bool = False):
         """
         后续的次数和时间设置
         :param battle:
-        :param current_success: 这周的成功次数
+        :param exhausted: 玩法页已确认本周用完
         :return:
         """
         now = datetime.now()
@@ -193,9 +218,11 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
             next_run = now + self.config.true_orochi.scheduler.failure_interval
         next_run_year, next_run_week_number, next_run_weekday = next_run.isocalendar()
         # 如果下次运行的时间是下一周，那么就重置成功次数
-        if now_week_number != next_run_week_number:
+        if (now_year, now_week_number) != (next_run_year, next_run_week_number):
             logger.info('[真蛇] 重置本周成功次数')
             self.config.true_orochi.true_orochi_config.current_success = 0
+        elif exhausted:
+            self.config.true_orochi.true_orochi_config.current_success = 2
         else:
             # 如果不是下一周且战斗成功那么就加一
             logger.info('[真蛇] 本周成功次数加 1')
