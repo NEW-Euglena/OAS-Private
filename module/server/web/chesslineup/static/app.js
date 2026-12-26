@@ -300,6 +300,7 @@
       $('import-file').addEventListener('change',async()=>{try{const file=$('import-file').files[0];if(!file)return;const parsed=JSON.parse(await file.text());if(parsed.version!==undefined&&(parsed.version!==2||!Array.isArray(parsed.lineups)||parsed.lineups.length!==1))throw new Error('请一次导入一套 version 2 阵容');state.draft=clone(validDraft(parsed.version===2?parsed.lineups[0]:parsed));state.origin=null;state.selected=null;markDirty();render();toast('已导入，保存后可应用至脚本');}catch(e){toast(e.message,true);}finally{$('import-file').value='';}});
     } catch(error) {toast(`加载失败：${error.message}`,true);}
   }
+  window.oasHasChanges = () => Boolean(state.dirty);
   window.ChessLineupEditor={applyDrop,newLineup,emptySlot,state,validDraft,bondCounts,normalizeSpecials};
   document.addEventListener('DOMContentLoaded',init);
 })();

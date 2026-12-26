@@ -2992,6 +2992,10 @@
     adjustStageByImage();
   });
 
+  // 桌面工作台仅在关闭标签时触发清理，普通标签切换保留本次会话。
+  window.oasHasChanges = () => state.dirty || Boolean(state.sessionId && state.images?.length);
+  window.oasClose = () => cleanup("workbench_close");
+
   function cleanup(reason = "page_unload") {
     if (state.statusTimer) {
       clearInterval(state.statusTimer);
