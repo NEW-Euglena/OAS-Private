@@ -106,7 +106,17 @@ class WantedRotate(str, Enum):
     OFF = '关闭'
 
 
+class WantedSoulSource(str, Enum):
+    OWN = '悬赏独立配置'
+    EXPLORE = '沿用普通探索'
+    SECRET = '沿用秘闻'
+    ROUTE = '按实际路线'
+
+
 class WantedQuestsConfig(BaseModel):
+    wanted_soul_source: WantedSoulSource = Field(
+        default=WantedSoulSource.OWN, title='悬赏御魂预设来源',
+        description='默认使用悬赏自身的御魂装配。按实际路线时探索和秘闻分别沿用对应任务，挑战用悬赏自己的配置。来源未开启换装时保持现有御魂。')
     wanted_auto_rotate: WantedRotate = Field(
         default=WantedRotate.INHERIT, title='悬赏探索自动候补',
         description='仅影响悬赏的探索路线，开启后自动轮换并补充候补式神。沿用时读取普通探索的轮换设置。')

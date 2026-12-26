@@ -47,6 +47,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
         self.prepare_duel()
         while True:
             self.screenshot()
+            self._dismiss_entrance_message()
             self.check_and_get_reward()
             if not self.duel_main():
                 self.goto_page(page_duel)
@@ -82,8 +83,22 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
             self.goto_page(page_onmyodo)
             self.switch_onmyoji(self.conf.duel_config.switch_onmyoji)
         self.goto_page(page_duel)
+        self.screenshot()
+        self._dismiss_entrance_message()
         self.switch_all_soul()
         self.current_score = self.conf.duel_celeb_config.initial_score
+
+    def _dismiss_entrance_message(self):
+        """识别入口附属页，点击后用新截图复核，连续遮挡时停止操作。"""
+        for _ in range(3):
+            if not self.appear(self.I_DUEL_MAIN_UESLESS_MESSAGE):
+                return
+            logger.info('[斗技] 关闭入口附属消息页')
+            self.click(random_click(ltrb=(True, True, False, True)))
+            sleep(0.8)
+            self.screenshot()
+        if self.appear(self.I_DUEL_MAIN_UESLESS_MESSAGE):
+            raise GameStuckError('[斗技] 入口消息页连续三次未消失')
 
     def can_start_duel(self) -> bool:
         """是否可以运行斗技"""
@@ -145,6 +160,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
 
     def _enter_practice(self) -> bool:
         self.screenshot()
+        self._dismiss_entrance_message()
         if not (self.appear_then_click(self.I_BATTLE_WITH_TRAIN, interval=1.2)
                 or self.appear_then_click(self.I_BATTLE_WITH_TRAIN2, interval=1.2)):
             logger.info('[斗技] 练习入口已消失，取消练习')
@@ -176,6 +192,9 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
             now = monotonic()
             if now - started > 300 and (waiting is None or now - waiting > timeout + 3):
                 raise GameStuckError('斗技匹配超时（>300 s）')
+            if self.appear(self.I_DUEL_MAIN_UESLESS_MESSAGE):
+                self._dismiss_entrance_message()
+                continue
             if self.appear(self.I_EXIT_WAITING):
                 if waiting is None:
                     waiting = now
@@ -483,6 +502,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
         click_count = 0  # 计数
         while 1:
             self.screenshot()
+            self._dismiss_entrance_message()
             if click_count >= 3:
                 break
             if self.appear(self.I_WHITE_DOG):

@@ -18,10 +18,10 @@ from module.image.recipes import match_highlight_rule
 from module.logger import logger
 from tasks.Component.Costume.config import MainType
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
-from tasks.GameUi.page import page_main, page_exploration, page_shikigami_records
+from tasks.GameUi.page import page_main, page_exploration, page_shikigami_records, page_battle_result, page_reward, random_click
 from tasks.Secret.script_task import ScriptTask as SecretScriptTask
 from tasks.WantedQuests.assets import WantedQuestsAssets
-from tasks.WantedQuests.config import CooperationType, CooperationSelectMask, WQInfo, WQType, WantedQuestsConfig
+from tasks.WantedQuests.config import CooperationType, CooperationSelectMask, WQInfo, WQType, WantedQuestsConfig, WantedSoulSource
 from tasks.WantedQuests.explore import WQExplore, ExploreWantedBoss
 
 
@@ -47,13 +47,11 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         if unwanted_boss_names is not None and unwanted_boss_names != '':
             self.unwanted_boss_name_list = re.split(r"[，,]", unwanted_boss_names)
 
-        # 自动换御魂
-        if con.switch_soul_config.enable:
-            self.goto_page(page_shikigami_records)
-            self.run_switch_soul(con.switch_soul_config.switch_group_team)
-        if con.switch_soul_config.enable_switch_by_name:
-            self.goto_page(page_shikigami_records)
-            self.run_switch_soul_by_name(con.switch_soul_config.group_name, con.switch_soul_config.team_name)
+        self.wq_executed_set = set()
+        self._applied_soul = None
+        self._route_switches = 0
+        if con.wanted_quests_config.wanted_soul_source != WantedSoulSource.ROUTE:
+            self._equip_wanted_soul()
 
         preSuc = False
         if (self.get_config()).cooperation_only:
@@ -114,6 +112,52 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         self.next_run()
         raise TaskEnd('WantedQuests')
 
+    def _wanted_soul(self, route: WQType | None = None):
+        model = self.config.model
+        wanted = model.wanted_quests
+        source = wanted.wanted_quests_config.wanted_soul_source
+        if source == WantedSoulSource.ROUTE:
+            source = {WQType.EXPLORE: WantedSoulSource.EXPLORE,
+                      WQType.SECRET: WantedSoulSource.SECRET}.get(route, WantedSoulSource.OWN)
+        if source == WantedSoulSource.EXPLORE:
+            return model.exploration.switch_soul_config
+        if source == WantedSoulSource.SECRET:
+            return model.secret.switch_soul
+        return wanted.switch_soul_config
+
+    def _equip_wanted_soul(self, route: WQType | None = None) -> bool:
+        """切换后返回探索列表重新识别，禁止沿用离开详情页之前的按钮和进度。"""
+        preset = self._wanted_soul(route)
+        if not preset.enable and not preset.enable_switch_by_name:
+            return False
+        position = preset.switch_group_team if preset.enable else None
+        names = (preset.group_name, preset.team_name) if preset.enable_switch_by_name else None
+        if position is not None and not re.fullmatch(r'\s*[1-8]\s*,\s*[1-4]\s*', position):
+            self._retry_wq_later('御魂预设编号无效，请设置 1 至 8 组、1 至 4 队')
+        if names is not None and not all(part.strip() for part in names):
+            self._retry_wq_later('御魂预设名称不完整，请检查组名和队名')
+        key = (position, names)
+        if key == self._applied_soul:
+            return False
+        if route is not None:
+            if self._route_switches >= 2:
+                self._retry_wq_later('连续换装后悬赏路线仍在变化')
+            if not self._close_wq_detail():
+                self._retry_wq_later('换装前未能关闭悬赏详情')
+            self._route_switches += 1
+            self.wq_current_row = None
+            logger.info(f'[悬赏] 按{route.value}路线装配御魂，返回后重新核对任务')
+        if position is not None:
+            self.goto_page(page_shikigami_records)
+            self.run_switch_soul(position)
+        if names is not None:
+            self.goto_page(page_shikigami_records)
+            self.run_switch_soul_by_name(*names)
+        self._applied_soul = key
+        if route is not None:
+            self.goto_page(page_exploration)
+        return True
+
     def open_wq_info(self) -> bool:
         """打开对应怪物悬赏详情界面。
 
@@ -158,21 +202,26 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         不关面板: 左栏的"悬赏封印"被盖住, is_wq_remained() 会误判成"没有悬赏了",
         导致整个任务提前结束; 不记入跳过列表: 下一轮还会选中同一条, 原地打转。
         """
-        # NOTE 必须限定 WantedQuestsAssets.I_EXIT: 本任务同时继承了 GeneralBattle,
-        # GeneralBattleAssets 也定义了 I_EXIT(战斗内退出按钮), self.I_EXIT 会被它盖掉
-        close_timer = Timer(5).start()
-        while not close_timer.reached():
-            self.screenshot()
-            if not self.appear(WantedQuestsAssets.I_EXIT):
-                break
-            self.appear_then_click(WantedQuestsAssets.I_EXIT, interval=1.2)
-        else:
+        if not self._close_wq_detail():
             logger.warning('[悬赏] 关闭悬赏详情页失败')
         if self.wq_current_row is not None:
             logger.warning(f'[悬赏] 跳过不支持的悬赏: {self.wq_current_row}')
             self.wq_skipped_rows.add(self.wq_current_row)
             self.wq_current_row = None
         self.device.click_record_clear()
+
+    def _close_wq_detail(self) -> bool:
+        # 显式使用悬赏的关闭按钮，避免误用战斗退出模板。
+        timer = Timer(5).start()
+        while not timer.reached():
+            self.screenshot()
+            if not self.appear(WantedQuestsAssets.I_EXIT):
+                if not self.appear_any_goto():
+                    return True
+                sleep(0.2)
+                continue
+            self.appear_then_click(WantedQuestsAssets.I_EXIT, interval=1.2)
+        return False
 
     def cancel_trace(self):
         """取消当前悬赏的追踪
@@ -345,6 +394,10 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             logger.info('[悬赏] 当前悬赏任务无法执行')
             self.cancel_trace()
             return False
+        if (self.get_config().wanted_soul_source == WantedSoulSource.ROUTE
+                and self._equip_wanted_soul(wq_info.type)):
+            return False
+        self._route_switches = 0
         try:
             logger.info(f'[悬赏] 选择悬赏: {wq_info}')
             wq_call_dict[wq_info.type](wq_info.goto_btn, wq_info.do_num)
@@ -484,6 +537,24 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             self._secret_dialogue_text = text
         self.click(chat, interval=interval)
 
+    def _finish_secret_battle_reward(self) -> bool:
+        """等待挑战入口重新出现，只在可识别的结算页点击安全区域。"""
+        deadline = Timer(12).start()
+        clicks = 0
+        while not deadline.reached():
+            self.screenshot()
+            if self.appear(self.I_WQSE_FIRE) or self.appear(self.I_WQSE_SPECIAL_FIRE):
+                return True
+            if clicks < 6 and self.detect_page_in(page_battle_result, page_reward, include_global=False) in (
+                    page_battle_result, page_reward):
+                self.click(random_click(ltrb=(True, False, True, True)))
+                clicks += 1
+                sleep(0.8)
+            else:
+                sleep(0.3)
+        logger.warning(f'[悬赏] 秘闻结算后 12 秒内未确认挑战入口，已点击 {clicks} 次')
+        return False
+
     def secret(self, goto, num=1):
         self._secret_dialogue_text = None
         # 对话点击区用本任务局部规则，不动共享资产
@@ -501,7 +572,10 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             while not entry_timer.reached():
                 self.screenshot()
                 if self.get_current_page() in [page_battle_prepare, page_battle]:
-                    self.run_general_battle(self.battle_config, exit_matcher=any_of(self.I_UI_BACK_RED, self.I_WQSE_SPECIAL_FIRE))
+                    self.run_general_battle(self.battle_config, exit_matcher=any_of(
+                        self.I_UI_BACK_RED, self.I_WQSE_FIRE, self.I_WQSE_SPECIAL_FIRE))
+                    if not self._finish_secret_battle_reward():
+                        self._retry_wq_later('秘闻结算未回到挑战界面')
                     break
                 if self.appear_then_click(self.I_WQSE_FIRE, interval=1):
                     continue

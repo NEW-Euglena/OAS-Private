@@ -26,6 +26,20 @@ class DuelLimits(TestCase):
         sleep.start()
         self.addCleanup(sleep.stop)
 
+    def test_entrance_message_is_verified_and_bounded(self):
+        t = self.task
+        t._dismiss_entrance_message()
+        t.click.assert_not_called()
+        t.appear.side_effect = lambda r: r is t.I_DUEL_MAIN_UESLESS_MESSAGE and not t.screenshot.called
+        t._dismiss_entrance_message()
+        t.click.assert_called_once()
+        t.screenshot.assert_called_once()
+        t.appear.side_effect = lambda r: r is t.I_DUEL_MAIN_UESLESS_MESSAGE
+        t.click.reset_mock()
+        with self.assertRaises(duel.GameStuckError):
+            t._dismiss_entrance_message()
+        self.assertEqual(t.click.call_count, 3)
+
     def test_defaults_and_range(self):
         self.assertEqual(self.task.conf.duel_config.matchmaking_timeout_seconds, 60)
         self.assertEqual(self.task.conf.duel_celeb_config.celeb_star, 0)

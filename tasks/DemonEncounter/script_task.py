@@ -320,7 +320,7 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
             logger.warning('[逢魔] 未确认达摩奖励状态，跳过灯笼')
             self._confirm_lantern_map()
             return
-        # 然后到四个灯笼
+        initial = self.scan_lantern_types()
         match_click = {
             1: self.C_DE_1,
             2: self.C_DE_2,
@@ -330,6 +330,8 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         for i in range(1, 5):
             logger.hr(f'检查灯笼 {i}', 3)
             lantern_type = self.check_lantern(i)
+            if lantern_type != initial[i]:
+                logger.info(f'[逢魔] 灯笼 {i} 已变化：{initial[i].name} → {lantern_type.name}，按最新状态处理')
             self.device.click_record_clear()
             match lantern_type:
                 case LanternClass.BOX:
@@ -378,7 +380,14 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         logger.warning(f'[逢魔] 5 秒内未进入{event_name}，跳过当前灯笼')
         return False
 
-    def check_lantern(self, index: int = 1):
+    def scan_lantern_types(self) -> dict[int, LanternClass]:
+        """同一帧记录四个灯笼，仅供对照，执行前逐个重新截图。"""
+        self.screenshot()
+        snapshot = {i: self.check_lantern(i, screenshot=False) for i in range(1, 5)}
+        logger.info('[逢魔] 灯笼初始状态：' + '、'.join(f'{i} {state.name}' for i, state in snapshot.items()))
+        return snapshot
+
+    def check_lantern(self, index: int = 1, screenshot: bool = True):
         """
         检查灯笼的类型
         :param index: 四个灯笼，从1开始
@@ -410,8 +419,8 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         target_find_boss = self.I_DE_FIND_BOSS
         target_empty = match_empty[index]
 
-        # 开始判断
-        self.screenshot()
+        if screenshot:
+            self.screenshot()
         if self.appear(target_empty):
             logger.info(f'[逢魔] 灯笼 {index} 为空')
             return LanternClass.EMPTY

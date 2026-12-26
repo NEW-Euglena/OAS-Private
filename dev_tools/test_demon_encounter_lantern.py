@@ -70,10 +70,19 @@ class LanternTests(unittest.TestCase):
         self.frames([task.I_DE_DEFEAT_1, task.I_DE_BOX])
         self.assertIs(task.check_lantern(1), demon.LanternClass.EMPTY)
 
+    def test_snapshot_uses_one_frame(self):
+        task = self.task
+        task.screenshot = Mock()
+        task.check_lantern = Mock(return_value=demon.LanternClass.EMPTY)
+        self.assertEqual(task.scan_lantern_types(), dict.fromkeys(range(1, 5), demon.LanternClass.EMPTY))
+        task.screenshot.assert_called_once_with()
+        self.assertEqual(task.check_lantern.call_args_list, [call(i, screenshot=False) for i in range(1, 5)])
+
     def test_timeout_skips_only_current_position(self):
         task = self.task
         self.frames([task.I_DE_LOCATION, task.I_DE_AWARD])
         task.wait_until_appear = Mock(return_value=True)
+        task.scan_lantern_types = Mock(return_value=dict.fromkeys(range(1, 5), demon.LanternClass.BOX))
         task.check_lantern = Mock(side_effect=[demon.LanternClass.BOX, demon.LanternClass.EMPTY,
                                                demon.LanternClass.MAIL, demon.LanternClass.MYSTERY])
         task._mail = Mock()

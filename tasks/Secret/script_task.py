@@ -7,7 +7,6 @@ from datetime import datetime
 
 from module.exception import TaskEnd
 from module.logger import logger
-from module.atom.ocr import RuleOcr
 
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_main, page_secret_zones, page_shikigami_records, page_battle_result, any_of
@@ -154,47 +153,29 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets, SecretShare):
         self.set_next_run(task='Secret', success=True, finish=True)
         raise TaskEnd('Secret')
 
+    def _reward_layer(self, roi) -> int | None:
+        """优先检查勾玉，异常时按同一关卡的金币奖励复核。"""
+        jade, gold = self.O_SE_JADE, self.O_SE_GOLD
+        old_jade, old_gold = jade.roi[:2], gold.roi[:2]
+        try:
+            jade.roi[:2] = [int(roi[0]) - 118, int(roi[1]) + 37]
+            value = jade.ocr(self.device.image)
+            if isinstance(value, int) and 7 <= value <= 70 and value % 7 == 0:
+                return value // 7
+            gold.roi[:2] = [int(roi[0]) - 74, int(roi[1]) + 38]
+            coins = gold.ocr(self.device.image)
+            levels = {10000: 1, 18000: 1, 20000: 2, 30000: 3, 40000: 4, 50000: 5}
+            layer = levels.get(coins) if isinstance(coins, int) else None
+            logger.info(f'[秘闻] 勾玉读数 {value} 异常，金币 {coins} 对应层数 {layer}')
+            return layer
+        finally:
+            jade.roi[:2], gold.roi[:2] = old_jade, old_gold
+
     def find_battle(self, screenshot: bool = False) -> int or None:
         """
         自动寻找挑战的层数并且选定 , 找不到会向下划一点
         :return: 如果找得到返回层数，找不到返回None
         """
-
-        def confirm_layer(ocr_target: RuleOcr, roi=None) -> int or None:
-            """
-            检查层数， 启用函数check_layer
-            :param ocr_target:
-            :param roi:
-            :return:
-            """
-            ocr_target.roi[0] = int(roi[0]) - 118
-            ocr_target.roi[1] = int(roi[1]) + 37
-            # print(f'检测到的未通过ROI: {roi}')
-            # print(f'检测到的勾玉数量ROI: {ocr_target.roi}')
-            jade_num = ocr_target.ocr(self.device.image)
-            if isinstance(jade_num, str):
-                logger.warning(f'OCR识别失败，重试 {jade_num}')
-                return None
-            elif not isinstance(jade_num, int):
-                logger.warning(f'OCR识别失败，重试 {jade_num}')
-                return None
-            if jade_num < 7:
-                # 第一个的时候可能是没有检测到
-                gold_number = self.O_SE_GOLD.ocr(self.device.image)
-                if isinstance(gold_number, int) and (gold_number == 10000 or gold_number == 18000):
-                    logger.info(f'未识别到勾玉数量，但识别到金币数量 {gold_number}')
-                    return 1
-                return None
-            elif jade_num > 70:
-                logger.warning(f'OCR识别失败，重试 {jade_num}')
-                return None
-            # 勾玉数量 = 层数 * 7
-            try:
-                lr = jade_num // 7
-                return lr
-            except TypeError:
-                logger.warning(f'OCR识别失败，重试 {jade_num}')
-                return None
 
         if screenshot:
             self.screenshot()
@@ -203,7 +184,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets, SecretShare):
         text_pos = self.O_SE_NO_PASS.ocr(self.device.image)
         if text_pos != (0, 0, 0, 0):
             # 如果能找得到 未通关 ，那可以挑战
-            layer = confirm_layer(self.O_SE_JADE, text_pos)
+            layer = self._reward_layer(text_pos)
             if layer:
                 self.C_SE_CLICK_LAYER.roi_front = text_pos
                 self.click(self.C_SE_CLICK_LAYER, interval=1)
@@ -216,7 +197,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets, SecretShare):
             last_text_pos = self.O_SE_NO_PASS_LAST.ocr(self.device.image)
             if last_text_pos != (0, 0, 0, 0):
                 # 如果是后面找得到
-                layer = confirm_layer(self.O_SE_JADE, last_text_pos)
+                layer = self._reward_layer(last_text_pos)
 
                 # 有个bug 十层的发现不了
                 if not layer and last_text_pos[1] > 520:
