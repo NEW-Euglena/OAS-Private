@@ -331,7 +331,7 @@ class ConfigModel(ConfigBase):
             return False
 
     # ----------------------------------- fastapi -----------------------------------
-    def script_task(self, task: str) -> dict:
+    def script_task(self, task: str, *, enhanced: bool = False) -> dict:
         """
 
         :param task: 同gui_args函数
@@ -370,12 +370,19 @@ class ConfigModel(ConfigBase):
                 # deal with exclude
                 if key in jsons and jsons[key] == 0xABCDEF:
                     continue
-                # ui_hidden 声明式隐藏字段：本项目前端不支持该标记，后端直接剔除（如 SettingsLayoutConfig 的合并开关）
-                if 'ui_hidden' in value:
+                # 新版仅公开布局开关，内部状态仍不发送。
+                layout_switch = enhanced and key == 'merged_settings_enable' and getattr(task, 'settings_layout', None)
+                if value.get('ui_hidden') and not layout_switch:
                     continue
 
                 item = {}
                 item["name"] = key
+                if enhanced:
+                    for tag in ('minimum', 'maximum', 'ui_exclusive_groups', 'ui_description_below'):
+                        if tag in value:
+                            item[tag] = value[tag]
+                    if layout_switch:
+                        item['ui_layout'] = {'version': 1, 'sections': task.settings_layout}
                 item["title"] = value["title"] if "title" in value else inflection.underscore(key)
                 if "description" in value:
                     item["description"] = value["description"]
@@ -394,7 +401,7 @@ class ConfigModel(ConfigBase):
                 # 唯一互斥组覆盖全部选项时本质是单选：按枚举下发，前端才会渲染成下拉框
                 exclusive = value.get('ui_exclusive_groups') or []
                 options = item.get('enumEnum') or []
-                if (item['type'] == 'multi_enum' and len(exclusive) == 1 and options
+                if (not enhanced and item['type'] == 'multi_enum' and len(exclusive) == 1 and options
                         and len(exclusive[0]) == len(options)
                         and all(option in exclusive[0] for option in options)):
                     current = [str(getattr(entry, 'value', entry)) for entry in (item['value'] or [])]
@@ -402,6 +409,10 @@ class ConfigModel(ConfigBase):
                     item['type'] = 'enum'
                     item['value'] = current[0] if current else (defaults[0] if defaults else options[0])
                     item['default'] = defaults[0] if defaults else options[0]
+                if enhanced and isinstance(task, Orochi) and key == 'custom_days':
+                    item.update(type='multi_enum', enumEnum=list('1234567'), description='可选择多天，留空使用默认调度。')
+                    for field in ('value', 'default'):
+                        item[field] = [day for day in (item[field] or '').split(',') if day]
                 # if 'allOf' in value:
                 #     enum_key = re.search(r"/([^/]+)$", value['allOf'][0]['$ref']).group(1)
                 #     item["enumEnum"] = definitions[enum_key]["enum"]
@@ -431,13 +442,22 @@ class ConfigModel(ConfigBase):
             result = task.oasx_args(result)
         if entry and entry.type == 'AccountSwitch':
             result['account'] = [row for row in result['account'] if row['name'] != 'last_complete_time']
-        if isinstance(task, CustomTask):
+        if enhanced and isinstance(task, CustomTask):
+            result['task_list'] = [{
+                'name': 'task_list', 'title': '自定义任务列表', 'type': 'task_list',
+                'ui_group_title': {'zh_CN': '自定义任务列表', 'en_US': 'Task list'},
+                'value': task.list_payload(), 'ui_task_list': {},
+            }]
+        elif isinstance(task, CustomTask):
             result = task.oasx_args(result)
             selected = task.selected_entry
             if selected is not None:
                 fields = self.script_task(ENTRY_PREFIX + selected.id)
                 fields.pop('settings_layout_config', None)
                 result.update(fields)
+        if enhanced and getattr(task, 'settings_layout', None):
+            from module.config.settings_presentation import present_settings
+            return present_settings(task, result)
         return result
 
     def script_set_arg(self, task: str, group: str, argument: str, value) -> bool:
@@ -534,7 +554,7 @@ class ConfigModel(ConfigBase):
 
         # 设置参数
         try:
-            if entry or getattr(task_object, 'settings_layout', None):
+            if entry or getattr(task_object, 'settings_layout', None) or isinstance(value, list):
                 # 自定义条目与声明式布局任务统一验证后再保存，保持实际执行类型稳定
                 candidate = group_object.model_dump()
                 candidate[argument] = value

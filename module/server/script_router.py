@@ -264,8 +264,8 @@ async def script_stop(script_name: str):
     return
 
 @script_app.get('/{script_name}/{task}/args')
-async def script_task(script_name: str, task: str):
-    return mm.config_cache(script_name).model.script_task(task)
+async def script_task_args(script_name: str, task: str, enhanced: bool = False):
+    return mm.config_cache(script_name).model.script_task(task, enhanced=enhanced)
 
 
 class TaskListChange(BaseModel):
@@ -302,6 +302,12 @@ async def change_task_list(script_name: str, task: str, change: TaskListChange):
     return group.list_payload()
 
 
+@script_app.put('/{script_name}/CustomTask/list')
+async def save_custom_task_list(script_name: str, payload: dict):
+    """用请求体提交整条任务链，避免子任务参数和账号名称出现在地址栏中。"""
+    return mm.config_cache(script_name).model.script_set_arg('CustomTask', 'task_list', 'task_list', payload)
+
+
 @script_app.post('/{script_name}/CustomTask/entry-args')
 async def preview_custom_task_entry(script_name: str, entry: dict):
     from tasks.CustomTask.config import CustomTask, CustomTaskEntry, ENTRY_PREFIX
@@ -312,13 +318,17 @@ async def preview_custom_task_entry(script_name: str, entry: dict):
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     model = mm.config_cache(script_name).model.model_copy(update={'custom_task': group}, deep=True)
-    return model.script_task(ENTRY_PREFIX + candidate.id)
+    return model.script_task(ENTRY_PREFIX + candidate.id, enhanced=True)
 
 
 @script_app.put('/{script_name}/{task}/{group}/{argument}/value')
 async def script_task(script_name: str, task: str, group: str, argument: str, types: str, value):
     try:
         match types:
+            case 'multi_enum':
+                value = json.loads(value)
+                if not isinstance(value, list) or not all(isinstance(item, str) for item in value):
+                    raise ValueError('多选参数应为字符串列表')
             case 'task_list':
                 value = json.loads(value) if isinstance(value, str) else value
             case 'integer':

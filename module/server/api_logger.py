@@ -238,7 +238,11 @@ class ApiLoggingRoute(APIRoute):
 
         async def custom_route_handler(request: Request) -> Response:
             started_at = time.perf_counter()
-            request_summary = await build_request_summary(request)
+            # 任务链预览和保存可能携带多条账号配置，日志只保留路由与状态。
+            private_chain = any(part.lower().replace('_', '').startswith('customtask')
+                                for part in request.url.path.split('/'))
+            request_summary = ({'method': request.method, 'url': self.path}
+                               if private_chain else await build_request_summary(request))
             exc: Exception | None = None
 
             try:
@@ -252,13 +256,13 @@ class ApiLoggingRoute(APIRoute):
             elapsed_ms = round((time.perf_counter() - started_at) * 1000, 3)
             payload = {
                 "request": request_summary,
-                "response": summarize_response(response),
+                "response": {"status_code": response.status_code} if private_chain else summarize_response(response),
                 "elapsed_ms": elapsed_ms,
             }
             if exc is not None:
                 payload["exception"] = {
                     "type": type(exc).__name__,
-                    "message": str(exc),
+                    "message": "任务链请求失败" if private_chain else str(exc),
                 }
             log_http_access(payload)
             return response
