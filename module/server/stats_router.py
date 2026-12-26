@@ -23,6 +23,7 @@ class BattleStatsResponse(BaseModel):
 
 
 class TaskRunStatsResponse(BaseModel):
+    status: str = ""
     start_time: str
     end_time: str
     duration_seconds: float

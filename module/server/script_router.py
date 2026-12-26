@@ -252,7 +252,7 @@ async def task_group_copy(task_name: str, group_name: str, dest_config_name: str
 async def script_start(script_name: str):
     if script_name not in mm.script_process:
         mm.script_process[script_name] = ScriptProcess(script_name)
-    mm.script_process[script_name].start()
+    await mm.script_process[script_name].start()
     return
 
 @script_app.get('/{script_name}/stop')
@@ -260,7 +260,7 @@ async def script_stop(script_name: str):
     if script_name not in mm.script_process:
         logger.warning(f'[服务器] 脚本进程 {script_name} 不存在')
         return
-    mm.script_process[script_name].stop()
+    await mm.script_process[script_name].stop(manual=True)
     return
 
 @script_app.get('/{script_name}/{task}/args')
@@ -454,7 +454,7 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
             elif data == 'start':
                 await script_process.start()
             elif data == 'stop':
-                await script_process.stop()
+                await script_process.stop(manual=True)
 
     except WebSocketDisconnect:
         log_ws_event(f"ws[{script_name}] disconnect", level="warning")

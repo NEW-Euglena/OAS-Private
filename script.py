@@ -625,6 +625,17 @@ class Script:
         )
         self._delay_all_pending_tasks(target)
 
+    def _run_result(self, success: bool) -> str:
+        """调度恢复成功不代表被中断的任务已完成。"""
+        status = (self.last_task_runtime_outcome or {}).get('status')
+        return {
+            'cooperation_waiting': 'waiting',
+            'cooperation_failed': 'failed',
+            'server_update_delayed': 'delayed',
+            'time_window_skipped': 'delayed',
+            'interrupted': 'interrupted',
+        }.get(status, 'completed' if success else 'failed')
+
     def run(self, command: str) -> bool:
         """
         :param command:  大写驼峰命名的任务名字
@@ -653,6 +664,8 @@ class Script:
             task_module = load_module(module_name, module_path)
             task_module.ScriptTask(config=self.config, device=self.device).run()
         except Exception as e:
+            if not isinstance(e, TaskEnd):
+                self.last_task_runtime_outcome = {'task': command, 'status': 'interrupted'}
             return self._handle_task_exception(e, command)
         return False
 
@@ -754,6 +767,10 @@ class Script:
             RuleScatter.begin_task(task)
             try:
                 success = self.run(inflection.camelize(task))
+            except (Exception, SystemExit, KeyboardInterrupt) as exc:
+                result = 'stopped' if isinstance(exc, KeyboardInterrupt) else 'abnormal'
+                logger.info(f'[脚本] 调度: 任务 `{task}` 执行结束 (result={result})')
+                raise
             finally:
                 RuleScatter.end_task(task)
                 if cooperation is not None:
@@ -762,7 +779,7 @@ class Script:
                 peers = getattr(self.config, '_cooperation_peers', None) or {}
                 peers.pop(task, None)
             self.config.model.running_task = ''
-            logger.info(f'[脚本] 调度: 任务 `{task}` 执行结束')
+            logger.info(f'[脚本] 调度: 任务 `{task}` 执行结束 (result={self._run_result(success)})')
             if getattr(self.config, 'request_scheduler_stop', False):
                 logger.info('[脚本] 收到调度停止请求，结束调度循环')
                 break

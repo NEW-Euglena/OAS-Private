@@ -23,6 +23,12 @@ _EQ_TITLE_LINE_RE = re.compile(r"^═{10,}\s+(?P<title>.*?)\s+═{10,}\s*$")
 _TITLE_LINE_RE = re.compile(r"^─{10,}\s*(?P<title>.*?)\s*─{10,}\s*$")
 _TASK_ENDED_RE = re.compile(r"^(?P<title>.+?)\s+task ended\b", re.IGNORECASE)
 # 战斗/启动分隔线标题需同时兼容中文化前后的日志格式
+_SCHEDULE_START_RE = re.compile(r"(?:开始任务|Start task)\s+`(?P<task>\w+)`")
+_SCHEDULE_END_RE = re.compile(
+    r"(?:任务\s+`(?P<task>\w+)`\s*执行结束|End task\s+`(?P<legacy>\w+)`(?:\s+ended)?)"
+    r"(?:\s+\(result=(?P<result>completed|failed|waiting|abnormal|stopped|interrupted|delayed)\))?"
+)
+_PROCESS_END_RE = re.compile(r"^\[脚本进程\] 调度停止 \(result=(stopped|interrupted)\)$")
 _BATTLE_TITLES = {"GENERAL BATTLE START", "通用战斗开始"}
 _START_TITLES = {"START", "启动"}
 _SIX_REALMS_TITLE = "SIXREALMS"
@@ -43,6 +49,7 @@ class TaskRunState:
     name: str
     start_time: datetime | None = None
     last_time: datetime | None = None
+    status_hint: str = ""
     battle_count: int = 0
     battle_total_duration_seconds: float = 0.0
 
@@ -106,7 +113,7 @@ class LogStatsParser:
         if tail_lines:
             parser.consume_lines(tail_lines)
         parser._close_active_battle()
-        parser._close_active_task()
+        parser._close_active_task("open")
 
         tasks = parser._build_tasks_payload()
         return {
@@ -263,10 +270,19 @@ class LogStatsParser:
             return
 
         self._consume_runtime_timestamp(ts)
+        message = line.rsplit("|", 1)[-1].strip()
+        started = _SCHEDULE_START_RE.search(message)
+        if started:
+            self._close_active_battle()
+            self._close_active_task()
+            self._reset_six_realms_state()
+            self._pending_task_name = self._pending_task_start_name = started.group("task")
+            return
         self._consume_six_realms_timestamp(ts)
 
         if self._pending_task_start_name:
             self._active_task = TaskRunState(name=self._pending_task_start_name, start_time=ts, last_time=ts)
+            self._pending_task_name = None
             self._pending_task_start_name = None
         elif self._active_task is not None:
             if self._active_task.start_time is None:
@@ -278,6 +294,25 @@ class LogStatsParser:
             self._pending_battle_start = False
         elif self._active_battle is not None:
             self._active_battle.last_time = ts
+
+        if self._active_task is not None:
+            ended = _SCHEDULE_END_RE.search(message)
+            stopped = _PROCESS_END_RE.fullmatch(message)
+            if stopped:
+                self._finish_run(stopped.group(1))
+                return
+            if ended:
+                task = ended.group("task") or ended.group("legacy")
+                if ((self._six_realms_active and self._is_six_realms_title(task))
+                        or self._normalize_title(task) == self._normalize_title(self._active_task.name)):
+                    self._finish_run(ended.group("result") or self._active_task.status_hint or "ended")
+                return
+            if message.startswith("[协同] 等待:") and f"; {self._active_task.name} 将在 " in message:
+                self._active_task.status_hint = "failed" if "(未运行)" in message else "waiting"
+            if message == "[脚本] 请求人工接管" or (
+                    message.startswith("[脚本进程] 运行脚本 ") and message.endswith(" 失败")):
+                self._finish_run("abnormal")
+                return
 
         task_ended_title = self._extract_task_ended_title(line)
         if task_ended_title is not None:
@@ -300,12 +335,20 @@ class LogStatsParser:
             self._six_realms_start_time = ts
         self._six_realms_last_time = ts
 
+    def _finish_run(self, status: str) -> None:
+        self._close_active_battle()
+        self._close_active_task(status)
+        self._reset_six_realms_state()
+
     def _handle_task_ended(self, title: str) -> None:
-        if not self._six_realms_active or self._active_task is None:
+        if self._active_task is None:
             return
         if self._normalize_title(title) != self._normalize_title(self._active_task.name):
             return
-        self._close_active_battle()
+        if self._six_realms_active:
+            self._close_active_battle()
+        else:
+            self._finish_run(self._active_task.status_hint or "ended")
 
     def _close_active_battle(self) -> None:
         if self._active_task is None or self._active_battle is None:
@@ -326,7 +369,7 @@ class LogStatsParser:
         self._active_battle = None
         self._pending_battle_start = False
 
-    def _close_active_task(self) -> None:
+    def _close_active_task(self, status: str = "interrupted") -> None:
         if self._active_task is None:
             self._pending_task_start_name = None
             return
@@ -361,6 +404,7 @@ class LogStatsParser:
                 "start_time": start_time.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
                 "end_time": end_time.strftime("%Y-%m-%d %H:%M:%S.%f")[:-3],
                 "duration_seconds": duration,
+                "status": status,
                 "battle": self._build_battle_payload(
                     self._active_task.battle_count,
                     self._active_task.battle_total_duration_seconds,

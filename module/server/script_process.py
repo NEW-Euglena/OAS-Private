@@ -4,10 +4,12 @@
 # github https://github.com/runhey
 import multiprocessing
 from asyncio import QueueEmpty, CancelledError, sleep
+from datetime import datetime
 from enum import Enum
 from threading import Lock
 
-from module.logger import logger
+from module.logger import logger, normalize_log_name
+from module.server.log_stats import LogStatsService
 from module.server.config_manager import ConfigManager
 from module.server.script_websocket import ScriptWSManager
 
@@ -71,7 +73,7 @@ class ScriptProcess(ScriptWSManager):
             self._process.start()
 
 
-    async def stop(self):
+    async def stop(self, *, manual: bool = False):
         self.state = ScriptState.INACTIVE
         await self.broadcast_state({"state": self.state})
         with self._lifecycle_lock:
@@ -83,6 +85,18 @@ class ScriptProcess(ScriptWSManager):
                 return
             self._process.terminate()
             self._process = None
+            # 强制终止后子进程没有机会写收尾日志，只在已有的实例日志中追加停止原因。
+            now = datetime.now()
+            path = LogStatsService._log_path(normalize_log_name(self.config_name), now.date())
+            try:
+                if path.is_file():
+                    status = 'stopped' if manual else 'interrupted'
+                    timestamp = now.strftime('%Y-%m-%d %H:%M:%S.%f')[:-3]
+                    with path.open('a', encoding='utf-8') as output:
+                        output.write(f'\n{timestamp} | script_process.py:0000 | INFO | '
+                                     f'[脚本进程] 调度停止 (result={status})\n')
+            except OSError as exc:
+                logger.warning(f'[脚本进程] 无法追加停止记录：{exc}')
 
     async def coroutine_broadcast_state(self):
         try:
