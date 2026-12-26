@@ -21,7 +21,9 @@ class Honor(Special):
         if not con.enable:
             logger.info('[大富翁-荣誉] 未启用')
             return
-        self._enter_honor()
+        if not self._enter_honor():
+            logger.warning('[大富翁-荣誉] 未确认进入目标商店，跳过购买')
+            return
         
         # 向下滑找到购买的物品
         mystery_bought, black_bought = False, False

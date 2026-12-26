@@ -21,7 +21,9 @@ class Medal(FriendshipPoints):
         if not con.enable:
             logger.info('[大富翁-勋章] 未启用')
             return
-        self._enter_medal()
+        if not self._enter_medal():
+            logger.warning('[大富翁-勋章] 未确认进入目标商店，跳过购买')
+            return
 
         # 黑蛋
         if con.black_daruma:

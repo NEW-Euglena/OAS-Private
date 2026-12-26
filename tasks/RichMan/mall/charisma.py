@@ -19,7 +19,9 @@ class Charisma(FriendshipPoints):
         if not con.enable:
             logger.info('[大富翁-魅力] 未启用')
             return
-        self._enter_charisma()
+        if not self._enter_charisma():
+            logger.warning('[大富翁-魅力] 未确认进入目标商店，跳过购买')
+            return
 
         # 开始
         # 黑色碎片

@@ -19,7 +19,9 @@ class FriendshipPoints(Special):
         if not con.enable:
             logger.info('[大富翁-友情点] 未启用')
             return
-        self._enter_friendship()
+        if not self._enter_friendship():
+            logger.warning('[大富翁-友情点] 未确认进入目标商店，跳过购买')
+            return
 
         # 购买
         if con.white_daruma:
