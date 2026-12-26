@@ -115,11 +115,40 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             logger.info(f'第[{i}]次收取寮奖励: {ret}')
             self.goto_page(page_main)
 
+    def _read_utilize_time(self) -> timedelta | None:
+        """两帧确认自家寄养状态。零表示可寄养，正值为倒计时，无法确认返回 None。"""
+        previous = None
+        for _ in range(4):
+            self.screenshot()
+            if (not self.appear(self.I_RS_RECORDS_SHIKI) or self.appear(self.I_U_ENTER_REALM)
+                    or self.appear(self.I_CHECK_FRIENDS)):
+                previous = None
+                continue
+            if self.appear(self.I_UTILIZE_ADD):
+                current = timedelta()
+            else:
+                current = self.O_UTILIZE_RES_TIME.ocr(self.device.image)
+                if not isinstance(current, timedelta) or current <= timedelta():
+                    previous = None
+                    continue
+            if (previous is not None and bool(previous) == bool(current)
+                    and timedelta() <= previous - current <= timedelta(seconds=5)):
+                return current
+            previous = current
+        return None
+
     def check_utilize_add(self):
         con = self.config.kekkai_utilize.utilize_config
         while 1:
             self.utilize_add_count += 1
-            if self.utilize_add_count >= 5:
+            time.sleep(0.5)
+            self.goto_page(page_guild_realm_growth)
+            remaining_time = self._read_utilize_time()
+            if remaining_time is None:
+                logger.warning('[结界蹭卡] 未确认寄养状态，5 分钟后重试')
+                self.set_next_run(task='KekkaiUtilize', server=False, target=datetime.now() + timedelta(minutes=5))
+                return False
+            if not remaining_time and self.utilize_add_count >= 5:
                 if not self.utilize_found_eligible_card:
                     target_name = {
                         UtilizeRule.TAIKO: '太鼓',
@@ -135,20 +164,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
                 else:
                     logger.warning('已检测到四星及以上结界卡，但未能完成选择，5分钟后重试')
                 self.set_next_run(task='KekkaiUtilize', target=datetime.now() + timedelta(minutes=5))
-                return True
+                return not self.utilize_found_eligible_card
 
-            # 无论收不收到菜，都会进入看看至少看一眼时间还剩多少
-            time.sleep(0.5)
-            # 进入育成界面
-            self.goto_page(page_guild_realm_growth)
-            self.screenshot()
-            if not self.appear(self.I_UTILIZE_ADD):
-                remaining_time = self.O_UTILIZE_RES_TIME.ocr(self.device.image)
-                if not isinstance(remaining_time, timedelta):
-                    logger.warning('[结界蹭卡] 剩余时间识别异常')
+            if remaining_time:
                 logger.info(f'[结界蹭卡] 寄养剩余时间: {remaining_time}')
-                # 已经蹭上卡了，设置下次蹭卡时间  # 减少30秒
-                # remaining_time = remaining_time - timedelta(seconds=30)
                 next_time = datetime.now() + remaining_time
                 min_interval = con.min_run_interval
                 if min_interval and min_interval.total_seconds() > 0:
@@ -500,7 +519,7 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
             if self.utilize_entered_failed_count < 2:
                 return False
 
-            message = '目标结界已被占用'
+            message = f'连续两次未能确认寄养，{reason}'
             logger.error(message)
             logger.info('蹭卡任务推迟10分钟')
             self.push_notify(content=message)
@@ -637,8 +656,6 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         if selected_friend is None:
             return self._finish_low_value_utilize()
 
-        # 找到卡,重置次数
-        self.utilize_add_count = 0
         logger.info('开始执行进入结界蹭卡流程')
         self.screenshot()
         # 进入结界
@@ -695,11 +712,10 @@ class ScriptTask(GameUi, ReplaceShikigami, KekkaiUtilizeAssets):
         if not placed:
             self._cancel_utilize_confirmation()
             return self._record_utilize_failure(
-                f'连续 {max_confirm_attempts} 次确认寄养仍未完成，目标结界可能已被其他玩家占用',
+                '未确认寄养提交或选择列表关闭',
                 entered_realm=True,
             )
-        self.utilize_failed_count = 0
-        self.utilize_entered_failed_count = 0
+        # 这里只确认已提交。回到自家育成页面后，再由倒计时确认寄养结果。
         return True
 
     def _lazy_card_matches_rule(

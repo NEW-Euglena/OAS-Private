@@ -144,10 +144,10 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
         """
         要求在式神育成的界面
         选择式神 1-7
-        :param stop_image:  结束的图片，如果不出现就结束
+        :param stop_image: 自家育成标志或好友寄养的目标空位
         :param shikigami_order:
         :param max_confirm_attempts: 好友寄养确认次数上限，None 不限制（自家育成放入不限制）
-        :return: 放入完成返回 True，达到确认上限仍未完成返回 False
+        :return: 好友寄养返回是否提交并关掉列表，实际结果由自家育成页复核
         """
         # 选择式神
         _click_match = {1: self.C_SHIKIGAMI_LEFT_1,
@@ -166,7 +166,7 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
         click_interval_timer = Timer(1.5).start()  # 点击选择式神间隔
         MAX_SLOT_CLICKS = 6        # 坑位点击安全帽：设备连点保护为 15 次点击窗口内单键 10 次、双键各 6 次
         clicked = False
-        confirm_clicked = False    # 是否已点过确认按钮
+        missing_frames = 0
         slot_clicks = 0            # 本轮坑位点击计数
         last_click_time = time.time()  # 最近一次坑位点击的时间
         confirm_attempts = 0       # 确认按钮点击计数（好友寄养被占用时防无限连点）
@@ -181,32 +181,34 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
             if click_interval_timer.reached_and_reset():
                 clicked = False
             self.screenshot()
-            if max_confirm_attempts is not None and confirm_attempts:
-                # 确认后留出服务端响应时间，避免把短暂动画当成再次选式神的机会。
-                if not confirm_wait_timer.reached():
-                    continue
-                # 只盯确认弹窗：本地「友」字空位灯笼放置成功也可能不消失，不能当未完成依据。
-                if confirm_attempts >= max_confirm_attempts and self.appear(self.I_U_CONFIRM_SMALL):
-                    logger.warning(
-                        f'[更换式神] 连续 {confirm_attempts} 次确认寄养仍未完成，'
-                        '目标结界可能已被其他玩家占用，停止重复选式神'
-                    )
-                    return False
-            if self.appear_then_click(self.I_U_CONFIRM_SMALL, interval=0.5):
-                clicked = False  # 点击了确认, 恢复选式神的操作
-                confirm_clicked = True
-                confirm_attempts += 1
-                confirm_wait_timer.reset()
+            if confirm_attempts and not confirm_wait_timer.reached():
                 continue
-            if not self.appear(stop_image):
-                break
-            # 已点过确认且选择列表已关闭：放置已经完成。
-            # 好友结界右上的「友」字空位灯笼（I_U_ADD_1/2）在列表开/关时都可见，
-            # 个别布局下放置成功也不会消失；只盯 stop_image 会继续点击已关闭
-            # 面板背后的庭院背景，十几秒后触发设备连点保护导致重启游戏。
-            if confirm_clicked and not self._shikigami_list_open():
-                logger.info('[更换式神] 确认后选择列表已关闭，按放置完成处理')
-                break
+            if self.appear(self.I_U_CONFIRM_SMALL):
+                if not slot_clicks or (max_confirm_attempts is not None and confirm_attempts >= max_confirm_attempts):
+                    return False
+                if self.click(self.I_U_CONFIRM_SMALL, interval=0.5):
+                    confirm_attempts += 1
+                    confirm_wait_timer.reset()
+                continue
+            if confirm_attempts:
+                # 双空位时可能填入另一格，原空位仍在。提交后只等列表关闭，不再选式神。
+                if self.in_shikigami_growth() and not self._shikigami_list_open():
+                    break
+                if confirm_wait_timer.current() >= 5:
+                    return False
+                continue
+            if slot_clicks and self.appear_then_click(self.I_U_CIRCLE_ALTERNATE, interval=2.5):
+                if self.appear_then_click(self.I_UI_CONFIRM, interval=1.5):
+                    confirm_attempts += 1
+                    confirm_wait_timer.reset()
+                continue
+            if not (self.appear(stop_image) and self._shikigami_list_open() and self.in_shikigami_growth()):
+                missing_frames += 1
+                if missing_frames >= 3 and (not slot_clicks or time.time() - last_click_time > 3):
+                    logger.warning('[更换式神] 未确认寄养空位或选择列表，停止选择')
+                    return False
+                continue
+            missing_frames = 0
             # 与下方点击第7个式神操作互斥, 防止确认按钮还没有出现被下方取消掉
             if not clicked and slot_clicks < MAX_SLOT_CLICKS and self.click(click_match, interval=1.5):
                 clicked = True
@@ -220,15 +222,10 @@ class ReplaceShikigami(BaseTask, ReplaceShikigamiAssets):
                 slot_clicks += 1
                 last_click_time = time.time()
                 continue
-            if self.appear_then_click(self.I_U_CIRCLE_ALTERNATE, interval=2.5):
-                if self.appear_then_click(self.I_UI_CONFIRM, interval=1.5):
-                    confirm_clicked = True
-                continue
             # 点击安全帽用尽、且始终没有出现确认弹窗（留 3 秒等待弹窗延迟出现）：
             # 页面没有向完成方向推进，直接失败走任务级重试，
             # 避免空转到设备连点保护（GameTooManyClickError 会重启游戏）
-            if (slot_clicks >= MAX_SLOT_CLICKS and not confirm_clicked
-                    and time.time() - last_click_time > 3):
+            if slot_clicks >= MAX_SLOT_CLICKS and time.time() - last_click_time > 3:
                 self._clear_slot_click_record(click_match, _click_match[6])
                 raise GameStuckError(
                     f'寄养选式神点击 {MAX_SLOT_CLICKS} 次未出现确认按钮'
