@@ -201,7 +201,7 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralBuff, GeneralRoom, GameUi,
         if self.exit_team():
             pass
 
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
         if not success:
             return False
@@ -262,7 +262,7 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralBuff, GeneralRoom, GameUi,
                 pass
 
 
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         return True
 
     def run_alone(self):
@@ -310,7 +310,7 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralBuff, GeneralRoom, GameUi,
                     break
 
         # 回去
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
     def run_wild(self):
         logger.error('[日轮之陨] 暂未实现野队模式')

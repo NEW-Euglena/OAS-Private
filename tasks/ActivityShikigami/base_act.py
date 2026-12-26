@@ -203,7 +203,7 @@ class BaseAct(GameUi, GeneralBattle, SwitchSoul, ActivitySharedMixin, ActivitySh
         self.exit_shikigami_records()
 
     def finish_activity_task(self):
-        self.goto_page(pages.page_main)
+        self.finish_task_navigation()
         if self.conf.general_config.active_souls_clean:
             self.set_next_run(task='SoulsTidy', success=False, finish=False, target=datetime.now())
         self.set_next_run(task=self.scheduled_task_name, success=True)

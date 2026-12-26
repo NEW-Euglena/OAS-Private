@@ -64,7 +64,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         if boss_fought < con.boss_number:
             logger.warning(f'[地域鬼王] 本轮实际击败 {boss_fought}/{con.boss_number} 只')
         # 退出
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         self.set_next_run(task='AreaBoss', success=boss_fought == con.boss_number, finish=False)
 
         # 以抛出异常的形式结束
@@ -76,7 +76,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AreaBossAssets):
         time_not_passed: bool = time(0, 0, 0) <= now <= time(6, 0, 0)
         if time_not_passed:
             logger.error("[地域鬼王] 现在不是挑战鬼王的时间")
-            self.goto_page(page_main)
+            self.finish_task_navigation()
             self.set_next_run(task='AreaBoss', server=False, target=datetime.now().replace(hour=10))
             raise TaskEnd
 

@@ -76,7 +76,7 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralBuff, GeneralRoom, GameUi,
             case _:
                 logger.error('[觉醒副本] 未知的用户身份')
 
-        self.goto_page(page_main)
+        self.finish_task_navigation(force_courtyard=config.evo_zone_config.soul_buff_enable)
         # 记得关掉
         if config.evo_zone_config.soul_buff_enable:
             self.open_buff()

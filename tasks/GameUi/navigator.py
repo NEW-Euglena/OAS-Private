@@ -7,6 +7,7 @@ from tasks.GlobalGame.assets import GlobalGameAssets
 
 """GameUi 导航运行时。"""
 
+from datetime import datetime
 import heapq
 import inspect
 import time
@@ -804,6 +805,46 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
             Timer(confirm_wait, count=int(confirm_wait // 0.5)).start().wait()
         logger.attr(f'{time.time() - start_time:.1f}s', f"[界面] 已到达页面 {destination}")
         return True
+
+    def _next_navigation_task(self) -> str | None:
+        """仅读取本轮已到期的队列，独立运行、切号、重启及特殊调度保持原收尾。"""
+        active = getattr(self.config, 'task', None)
+        pending = getattr(self.config, 'pending_task', None)
+        if not active or not isinstance(pending, list) or len(pending) < 2:
+            return None
+        if active.command != self.config.model.running_task or pending[0].command != active.command:
+            return None
+        following = pending[1]
+        if not isinstance(following.next_run, datetime) or following.next_run > datetime.now():
+            return None
+        # 以下任务会通过导航器重新识别起始页。新任务须确认这一点后再加入。
+        if following.command in {
+            'AreaBoss', 'BondlingFairyland', 'CollectiveMissions', 'DailyTrifles', 'DemonEncounter',
+            'DemonRetreat', 'Dokan', 'EternitySea', 'EvoZone', 'ExperienceYoukai', 'Exploration',
+            'FallenSun', 'GoldYoukai', 'GuildBanquet', 'KekkaiActivation', 'KekkaiUtilize', 'LBS',
+            'MemoryScrolls', 'Orochi', 'Pets', 'RyouToppa', 'Secret', 'SixRealms', 'Sougenbi',
+            'Tako', 'TalismanPass', 'TrueOrochi', 'WeeklyTrifles',
+        }:
+            return following.command
+        return None
+
+    def finish_task_navigation(self, *, force_courtyard: bool = False, skip_first_screenshot: bool = True) -> bool:
+        """任务结束时保留可衔接的已知页面；清理加成等操作仍回庭院。"""
+        from tasks.GameUi.default_pages import page_main
+
+        following = None if force_courtyard else self._next_navigation_task()
+        if following:
+            current = self.get_current_page(skip_first_screenshot=False)
+            if current == page_main:
+                return True
+            if (current and PageRegistry.get(current.key)
+                    and not any(token in current.key for token in ('battle', 'reward', 'login', 'room', 'result'))
+                    and self._build_path(current, page_main)):
+                logger.info(f'[界面] 保留 {current.key}，由下一项任务 {following} 直接导航')
+                return True
+        if not skip_first_screenshot:
+            return self.goto_page(page_main, skip_first_screenshot=False)
+        return self.goto_page(page_main)
 
     def goto_page(self, destination: Page, confirm_wait: float = 0, skip_first_screenshot: bool = True,
                   timeout: int = 30, *, accepted_pages: tuple[Page, ...] = ()) -> bool | None:

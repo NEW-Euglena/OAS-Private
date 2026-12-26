@@ -143,8 +143,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, AbyssShadowsAssets):
         else:
             logger.info(f"当前在狭间活动页面，区域: {current_area.name}")
         
-        # 保持好习惯，一个任务结束了就返回到庭院，方便下一任务的开始
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
         # 设置下次运行时间
         self.set_next_run(task='AbyssShadows', server=False, target=self.get_next_dt(datetime.now(), success=True))

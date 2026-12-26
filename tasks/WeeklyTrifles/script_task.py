@@ -43,7 +43,7 @@ class ScriptTask(GameUi, SecretShare):
         appeared = self.ui_click_until_appear_or_timeout(self.I_WT_COLLECT_WECHAT, self.I_WT_QR_CODE, 1.2, 5)
         if not appeared:
             logger.info('[每周琐事] 未出现二维码，可能已分享过，跳过')
-            self.goto_page(page_main)
+            self.finish_task_navigation()
             return
         logger.info('[每周琐事] 点击分享')
         get_timer = Timer(3)
@@ -60,7 +60,7 @@ class ScriptTask(GameUi, SecretShare):
             if get_timer.reached():
                 logger.warning('[每周琐事] 分享等待超时，奖励可能已获得')
                 break
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
     def _share_area_boss(self):
         """
@@ -94,7 +94,7 @@ class ScriptTask(GameUi, SecretShare):
         if not obtained:
             # 点击分享
             self.click_share(self.I_WT_AB_WECHAT)
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
     def _save_touch_fish(self):
         """
@@ -108,7 +108,7 @@ class ScriptTask(GameUi, SecretShare):
         while 1:
             if fold_timer.reached():
                 logger.warning('[每周琐事] 摸鱼入口折叠窗口等待超时，跳过摸鱼')
-                self.goto_page(page_main)
+                self.finish_task_navigation()
                 return
             # 等待折叠窗口展开动画
             sleep(1)
@@ -127,7 +127,7 @@ class ScriptTask(GameUi, SecretShare):
             logger.info(f'[每周琐事] 全部存储需花费福运御守数量: {cost_tickts}')
             if cost_tickts <= 0:
                 logger.warning('[每周琐事] 全部存储花费 OCR 识别失败，跳过摸鱼存储')
-                self.goto_page(page_main)
+                self.finish_task_navigation()
                 return
             not_save_flag = True
             get_timer = Timer(7)
@@ -156,7 +156,7 @@ class ScriptTask(GameUi, SecretShare):
                     logger.warning('[每周琐事] 福运御守数量不足，退出')
                     break
         logger.hr('摸鱼行动完成')
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
     def _broken_amulet(self, dest_num: int):
         """

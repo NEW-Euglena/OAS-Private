@@ -115,7 +115,7 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralBuff, GeneralRoom, GameUi,
             if self.appear(self.I_FIND_TS):
                 logger.info('[御魂] 御魂战斗后检测到真蛇，立即调度真蛇任务')
                 self.set_next_run(task='TrueOrochi', success=False, finish=False, server=False, target=datetime.now())
-        self.goto_page(page_main)
+        self.finish_task_navigation(force_courtyard=config.orochi_config.soul_buff_enable)
         # 记得关掉
         if config.orochi_config.soul_buff_enable:
             self.open_buff()

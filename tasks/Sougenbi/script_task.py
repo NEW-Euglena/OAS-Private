@@ -103,7 +103,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, SougenbiAssets):
                         exit_matcher=any_of(self.I_S_FIRE, self.I_S_CHECK_SOUGENBI),
                     )
                     break
-        self.goto_page(page_main)
+        self.finish_task_navigation(force_courtyard=s_con.buff_enable)
         if s_con.buff_enable:
             self.open_buff()
             if s_con.buff_gold_50_click:

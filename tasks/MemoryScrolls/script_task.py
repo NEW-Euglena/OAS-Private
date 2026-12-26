@@ -22,8 +22,7 @@ class ScriptTask(GameUi, MemoryScrollsAssets):
         con = self.config.memory_scrolls.memory_scrolls_config
         # 进入绘卷主界面
         self.goto_memoryscrolls_main(con)
-        # 返回主界面
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         raise TaskEnd
     
     def goto_memoryscrolls_main(self, con):
@@ -63,8 +62,7 @@ class ScriptTask(GameUi, MemoryScrollsAssets):
                 logger.warning('[绘卷] 小绘卷碎片未达到50，任务失败')
                 # 先返回绘卷主界面
                 self.ui_click_until_disappear(GlobalGameAssets.I_UI_BACK_YELLOW, interval=1.5)
-                # 再返回庭院主界面
-                self.goto_page(page_main)
+                self.finish_task_navigation()
                 self.set_next_run(task='MemoryScrolls', success=False)
                 raise TaskEnd
             self.ui_click_until_smt_disappear(self.I_MS_FRAGMENT_S, stop=self.I_MS_FRAGMENT_S_VERIFICATION, interval=1.5)

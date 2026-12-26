@@ -328,7 +328,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
         if self.config.daily_trifles.guild_donate.auto_get_rewards:
             self.guild_donate_get_reward()
         self.config.daily_trifles.done_record.guild_donate_finish = all_done
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
     def guild_donate_get_reward(self):
         """领取捐赠碎片的奖励"""
@@ -525,7 +525,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
                 logger.warning('[每日琐事] 没有吉闻消息')
                 break
 
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         self.config.daily_trifles.done_record.luck_msg_dt = datetime.now()
 
     def run_friend_like(self):
@@ -979,7 +979,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
             self.run_store_sign()
         if self.config.daily_trifles.trifles_config.buy_sushi_count > 0:
             self.run_buy_sushi()
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
     def run_store_sign(self):
         logger.hr('商店签到', 2)
@@ -1123,7 +1123,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
             if close_count and self.appear(self.I_CHECK_COURTYARD_AFFAIRS):
                 break
             sleep(0.3)
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         self.config.daily_trifles.done_record.courtyard_affairs_dt = datetime.now()
 
     def run_pickup_email(self):
@@ -1144,7 +1144,7 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
                 continue
             if self.appear_then_click(self.I_READ_ALL_MAIL, interval=3):
                 continue
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         self.config.daily_trifles.done_record.pickup_email_dt = datetime.now()
 
     def plan_next_dt(self):

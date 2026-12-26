@@ -59,7 +59,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, GuguArtStudioAssets):
                     if unknown_page_timer.reached():
                         self.goto_page(pages.page_gugu_fire)
                         unknown_page_timer = Timer(unknown_page_seconds)
-        self.goto_page(pages.page_main)
+        self.finish_task_navigation()
         self.set_next_run(task='GuguArtStudio', success=True, finish=True)
         raise TaskEnd
 

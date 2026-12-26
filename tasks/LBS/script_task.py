@@ -61,7 +61,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
         else:
             self._run_solo(timeout, limit_count)
 
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         self.set_next_run(task='LBS', success=True)
         raise TaskEnd('LBS')
 

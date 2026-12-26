@@ -143,7 +143,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, SecretAssets, SecretShare):
             else:
                 self.share_secret()
 
-        self.goto_page(page_main)
+        self.finish_task_navigation(force_courtyard=con.secret_gold_50 or con.secret_gold_100)
         if con.secret_gold_50 or con.secret_gold_100:
             self.open_buff()
             if con.secret_gold_50:

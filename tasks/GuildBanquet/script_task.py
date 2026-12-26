@@ -53,7 +53,7 @@ class ScriptTask(GameUi, GuildBanquetAssets):
             if datetime.now() > open_deadline:
                 logger.warning('[寮宴会] 等待开席超时, 退出')
                 self.set_next_run(task='GuildBanquet', server=False, target=self.get_next_dt(datetime.now()))
-                self.goto_page(pages.page_main)
+                self.finish_task_navigation()
                 raise TaskEnd
             logger.info('[寮宴会] 宴会尚未开席, 等待中')
             time.sleep(20)
@@ -89,7 +89,7 @@ class ScriptTask(GameUi, GuildBanquetAssets):
             self.device.stuck_record_clear()
             time.sleep(wait_interval_seconds)
         self.set_next_run(task='GuildBanquet', server=False, target=self.get_next_dt(datetime.now(), finished))
-        self.goto_page(pages.page_main)
+        self.finish_task_navigation()
         raise TaskEnd
 
     def switch_shikigami(self):

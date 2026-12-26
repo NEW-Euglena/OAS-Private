@@ -79,7 +79,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
         self.experience_exit(con)
 
     def experience_exit(self, con):
-        self.goto_page(page_main)
+        self.finish_task_navigation(force_courtyard=con.buff_exp_50_click or con.buff_exp_100_click)
         if con.buff_exp_50_click or con.buff_exp_100_click:
             self.open_buff()
             if con.buff_exp_50_click:

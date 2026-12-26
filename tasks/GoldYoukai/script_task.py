@@ -80,7 +80,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
         self.gold_exit(con)
 
     def gold_exit(self, con):
-        self.goto_page(page_main)
+        self.finish_task_navigation(force_courtyard=con.buff_gold_50_click or con.buff_gold_100_click)
         if con.buff_gold_50_click or con.buff_gold_100_click:
             self.open_buff()
             if con.buff_gold_50_click:

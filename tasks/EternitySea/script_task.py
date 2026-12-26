@@ -75,7 +75,7 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul, 
             case UserStatus.MEMBER: success = self.run_member()
             case UserStatus.ALONE: success = self.run_alone()
             case _: logger.error('[永生之海] 未知的用户身份')
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         if success:
             self.set_next_run(self.task_name, finish=True, success=True)
         else:

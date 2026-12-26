@@ -35,7 +35,7 @@ class ScriptTask(GeneralBattle, GeneralInvite, GeneralRoom, GameUi, SwitchSoul, 
             case UserStatus.MEMBER: success = self.run_member()
             case UserStatus.ALONE: self.run_alone()
             case _: logger.error('[彼世逢魔] 未知的用户身份')
-        self.goto_page(pages.page_main)
+        self.finish_task_navigation()
         self.set_next_run('OtherWorldTwilight', finish=not success, success=success)
         raise TaskEnd
 

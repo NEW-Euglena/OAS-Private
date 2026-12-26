@@ -56,7 +56,7 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
             if not self.start_duel():
                 break
         logger.info('[斗技] 斗技结束')
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         if self.score_reached and self.conf.duel_config.score_next_week and not self.conf.duel_celeb_config.practice_test:
             self.set_next_run_score_next_week()
         else:

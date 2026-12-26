@@ -81,9 +81,8 @@ class ScriptTask(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, SwitchSoul):
         :return:
         """
         conf_buff = self.config.tako.tako_config
-        self.goto_page(page_main)
+        self.finish_task_navigation(force_courtyard=conf_buff.enable)
         if conf_buff.enable:
-            self.goto_page(page_main)
             self.open_buff()
             if conf_buff.buff_gold_50_click:
                 self.gold_50(False)

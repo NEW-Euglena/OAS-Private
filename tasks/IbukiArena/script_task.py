@@ -23,7 +23,7 @@ class ScriptTask(GeneralBattle, GameUi, SwitchSoul, IbukiArenaAssets):
         self.switch_soul()
         self.goto_page(pages.page_ibuki)
         success = self.run_arena()
-        self.goto_page(pages.page_main)
+        self.finish_task_navigation()
         self.set_next_run(task='IbukiArena', success=success, finish=success)
         raise TaskEnd
 

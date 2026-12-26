@@ -48,7 +48,7 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
         if available is False or (available is None and conf.current_success >= 2):
             logger.warning('[真蛇] 本周次数已打完')
             self.check_times(True, exhausted=True)
-            self.goto_page(page_main)
+            self.finish_task_navigation()
             raise TaskEnd('TrueOrochi')
         if conf.current_success >= 2:
             logger.info('[真蛇] 玩法页仍有入口，进入后重新核对实际次数')
@@ -78,7 +78,7 @@ class ScriptTask(OrochiScriptTask, TrueOrochiAssets):
             self.run_true_orochi_battle()
             self.check_times(True)
 
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         raise TaskEnd('TrueOrochi')
 
     def run_true_orochi_battle(self):

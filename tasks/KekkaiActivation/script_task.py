@@ -44,7 +44,7 @@ class ScriptTask(KU, KekkaiActivationAssets):
 
         if con.exchange_max:
             self.check_max_lv(con.shikigami_class, con.auto_fill)
-        self.goto_page(page_main)
+        self.finish_task_navigation()
 
         raise TaskEnd('KekkaiActivation')
 

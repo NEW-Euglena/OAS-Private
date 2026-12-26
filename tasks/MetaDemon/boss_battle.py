@@ -453,5 +453,5 @@ class BossBattle(GeneralBattle, SwitchSoul, QuickLoadout, GameUi, MetaDemonAsset
 
     def finish_task(self):
         # 收尾时不能复用上一帧截图，否则导航会按过期画面判断当前页面。
-        self.goto_page(ipages.page_main, skip_first_screenshot=False)
+        self.finish_task_navigation(skip_first_screenshot=False)
         raise TaskEnd

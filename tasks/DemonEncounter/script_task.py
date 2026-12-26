@@ -50,12 +50,12 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         self.goto_page(page_rwt)
         # 进图先读顶部「今日挑战次数」，确认已用完再跳过灯笼与首领流程
         if not self._check_challenge_count():
-            self.goto_page(page_main)
+            self.finish_task_navigation()
             self.set_next_run(task='DemonEncounter', success=False, finish=True, server=True)
             raise TaskEnd('DemonEncounter')
         self.execute_lantern()
         self.execute_boss()
-        self.goto_page(page_main)
+        self.finish_task_navigation()
         self.set_next_run(task='DemonEncounter', success=True, finish=False)
         raise TaskEnd('DemonEncounter')
 

@@ -164,7 +164,7 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
             is_dokan_activated = True
         except DokanNotStartedError:
             is_dokan_activated = False
-        self.goto_page(pages.page_main)
+        self.finish_task_navigation()
         self.next_run(skip_today=False, is_dokan_activated=is_dokan_activated)
         raise TaskEnd
 
