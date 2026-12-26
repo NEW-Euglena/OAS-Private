@@ -819,7 +819,7 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
             return None
         # 以下任务会通过导航器重新识别起始页。新任务须确认这一点后再加入。
         if following.command in {
-            'AreaBoss', 'BondlingFairyland', 'CollectiveMissions', 'DailyTrifles', 'DemonEncounter',
+            'AreaBoss', 'BondlingFairyland', 'CollectiveMissions', 'DailyTrifles', 'Delegation', 'DemonEncounter',
             'DemonRetreat', 'Dokan', 'EternitySea', 'EvoZone', 'ExperienceYoukai', 'Exploration',
             'FallenSun', 'GoldYoukai', 'GuildBanquet', 'KekkaiActivation', 'KekkaiUtilize', 'LBS',
             'MemoryScrolls', 'Orochi', 'Pets', 'RyouToppa', 'Secret', 'SixRealms', 'Sougenbi',

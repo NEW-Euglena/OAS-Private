@@ -28,6 +28,20 @@ class NavigationHandoffTests(TestCase):
         t.get_current_page.assert_called_once_with(skip_first_screenshot=False)
         t.goto_page.assert_not_called()
 
+    def test_pets_to_delegation_uses_registered_route(self):
+        from tasks.GameUi.page import page_pet
+        from tasks.GameUi.session import NavigatorSession
+
+        t = self.task
+        t.config.task.command = t.config.model.running_task = 'Pets'
+        self.next.command = 'Delegation'
+        t.get_current_page.return_value = page_pet
+        t.navigator = NavigatorSession(task_category='pets')
+        t.navigator.bootstrap(PageRegistry.all())
+        del t._build_path
+        self.assertTrue(t.finish_task_navigation())
+        t.goto_page.assert_not_called()
+
     def test_cleanup_even_if_next_task_pending(self):
         t = self.task
         t.finish_task_navigation(force_courtyard=True)
