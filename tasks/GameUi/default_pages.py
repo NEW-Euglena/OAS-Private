@@ -514,6 +514,8 @@ def close_navigation_reward_details(task) -> bool:
 
 def handle_battle_result_page(task) -> bool | RuleClick:
     """详情遮挡结算页时优先关窗，普通结算仍交给原有散点规则。"""
+    if task.appear(GeneralBattleAssets.I_SOUL_FORTUNE_CLOSE):
+        return task.click(GeneralBattleAssets.I_SOUL_FORTUNE_CLOSE, interval=1.0)
     if reward_details_visible(task):
         return close_navigation_reward_details(task)
     return settlement_random_click()
@@ -528,6 +530,8 @@ def handle_battle_reward_page(task) -> bool:
     Returns:
         bool: 执行结果
     """
+    if task.appear(GeneralBattleAssets.I_SOUL_FORTUNE_CLOSE):
+        return task.click(GeneralBattleAssets.I_SOUL_FORTUNE_CLOSE, interval=1.0)
     if reward_details_visible(task):
         return close_navigation_reward_details(task)
     if task.appear_then_click(GeneralBattleAssets.I_OVER_GHOST, interval=0.8):

@@ -756,7 +756,9 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         return BattleAction.CONTINUE
 
     def _close_reward_details(self, context: BattleContext) -> bool:
-        if not reward_details_visible(self):
+        # 仅在结算或结算后的过渡帧处理红叉，限频期间也不能点击下层。
+        fortune = self.appear(self.I_SOUL_FORTUNE_CLOSE)
+        if not fortune and not reward_details_visible(self):
             context.reward_detail_timer = None
             context.reward_detail_attempts = 0
             return False
@@ -764,7 +766,10 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
             context.reward_detail_timer = Timer(5).start()
             context.reward_detail_attempts = 0
         elif context.reward_detail_timer.reached():
-            raise GameStuckError('奖励详情弹窗持续 5 秒未关闭')
+            raise GameStuckError('结算弹窗持续 5 秒未关闭')
+        if fortune:
+            self.click(self.I_SOUL_FORTUNE_CLOSE, interval=1.0)
+            return True
         if click_reward_detail_close(self, context.reward_detail_attempts):
             context.reward_detail_attempts += 1
         # 限频中或已点完三个位置也要等下一帧，不能穿透详情点击底层。

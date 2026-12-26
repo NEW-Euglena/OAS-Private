@@ -21,6 +21,30 @@ class RewardClickTests(unittest.TestCase):
         self.context = SimpleNamespace(last_page=page_reward, reward_detail_timer=None,
                                        reward_click_timer=Mock(), is_win=True)
 
+    def test_fortune_close_template_only_matches_its_corner(self):
+        import numpy as np
+        from module.image.runtime import ImageRuntime
+        rule = self.task.I_SOUL_FORTUNE_CLOSE
+        runtime = ImageRuntime()
+        self.addCleanup(runtime.shutdown)
+        image = np.zeros((720, 1280, 3), dtype=np.uint8)
+        for x, expected in ((560, False), (1116, True)):
+            image[130:170, x:x+40] = rule.image
+            result = runtime._match_rule_payload(image=image, rule_data=rule.to_service_payload(), threshold=None)
+            self.assertEqual(result['matched'], expected)
+
+    def test_fortune_close_never_clicks_through_during_throttle(self):
+        from tasks.GameUi.default_pages import handle_battle_reward_page
+        t = self.task
+        t.appear.side_effect = lambda rule: rule is t.I_SOUL_FORTUNE_CLOSE
+        t.click = Mock(return_value=False)
+        for handler in (t._handle_reward, t._handle_result):
+            self.assertIs(handler(self.context, None), BattleAction.CONTINUE)
+        handle_battle_reward_page(t)
+        self.assertEqual(t.click.call_count, 3)
+        self.assertTrue(all(c.args[0] is t.I_SOUL_FORTUNE_CLOSE for c in t.click.call_args_list))
+        t.appear_then_click.assert_not_called()
+
     def test_first_and_second_row_edges_are_protected(self):
         rule = self.task._reward_exclude_click
         for point in ((772, 271), (735, 306), (371, 314), (919, 212), (531, 304)):
