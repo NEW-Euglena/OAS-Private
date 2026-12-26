@@ -118,6 +118,15 @@ class GeneralBattleAssets:
 	C_END_LOSE_BUTTONS = RuleClick(roi_front=(210,515,865,90), roi_back=(210,515,865,90), name="end_lose_buttons")
 	# 战斗数据统计插页底部"点击屏幕继续"文字行(仅文字笔画密集带 y≈686-704 接收点击, 文字上方散点会被吸收导致页面无法推进)
 	C_BATTLE_STATE_CONTINUE = RuleClick(roi_front=(560,688,160,16), roi_back=(560,688,160,16), name="battle_state_continue")
+	# 奖励前两排的六列格子、间隙和外沿 16 像素，仅排除普通点击
+	C_END_REWARD_ROWS = RuleClick(roi_front=(250,149,808,279), roi_back=(250,149,808,279), name="end_reward_rows")
+
+
+	# 多边形散点规则
+	# 奖励详情先点右下空白，避开物品、福袋、加成和地鬼按钮
+	C_REWARD_DETAIL_RIGHT = RuleScatter(roi_front=(930,530,147,81), roi_back=(930,530,147,81), polygon=[(944, 548), (980, 530), (1050, 530), (1076, 548), (1070, 600), (1010, 610), (941, 603), (930, 575)], focus_count=2, functional=False, name="reward_detail_right")
+	# 详情仍在时改点左侧空白，避开左下统计、加成和御魂记录
+	C_REWARD_DETAIL_LEFT = RuleScatter(roi_front=(110,452,126,149), roi_back=(110,452,126,149), polygon=[(116, 465), (161, 452), (192, 468), (198, 528), (235, 550), (226, 591), (166, 600), (110, 584)], focus_count=2, functional=False, name="reward_detail_left")
 
 
 	# Image Rule Assets

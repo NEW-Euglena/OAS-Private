@@ -728,7 +728,7 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
         # 没有意义，交回 Restart 处理（登录流程会关掉弹窗）
         if self.device.app_lost_login():
             raise GameNotRunningError('客户端掉回登录态')
-        from tasks.GameUi.default_pages import reward_details_visible
+        from tasks.GameUi.default_pages import close_navigation_reward_details, reward_details_visible
 
         # 只有实际跳转成功才重新计数，空帧或交替命中不同按钮都不算进展。
         history = self.navigator.unknown_close_history
@@ -749,7 +749,10 @@ class GameUi(ChessBattleNavigationMixin, BaseTask, GameUiAssets):
                 self.appear(BondlingFairylandAssets.I_BALL_FIRE) or self.appear(BondlingFairylandAssets.I_BALL_HELP)):
             return close_overlay('bondling_plate', BondlingFairylandAssets.I_C_PLATE_LESS)
         if reward_details_visible(self):
-            return close_overlay('reward_details', GlobalGameAssets.C_BLANK_CLOSE)
+            if not close_navigation_reward_details(self):
+                return False
+            time.sleep(random.randrange(8, 16, 1) / 10)
+            return True
         for action in [*self.navigator.local_unknown_closers, *self.DEFAULT_UNKNOWN_CLOSERS]:
             action_name = self._action_name(action)
             if history.count(action_name) >= 3:

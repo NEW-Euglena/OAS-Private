@@ -1,0 +1,50 @@
+[
+  {
+    "itemName": "reward_1",
+    "roiFront": "606,603,325,87",
+    "roiBack": "606,603,325,87",
+    "description": "原奖励页下方点击区"
+  },
+  {
+    "itemName": "reward_2",
+    "roiFront": "25,134,224,472",
+    "roiBack": "25,134,224,472",
+    "description": "原奖励页左侧点击区"
+  },
+  {
+    "itemName": "reward_3",
+    "roiFront": "1092,156,168,437",
+    "roiBack": "1092,156,168,437",
+    "description": "原奖励页右侧点击区"
+  },
+  {
+    "itemName": "end_menu_left_top",
+    "roiFront": "8,2,342,62",
+    "roiBack": "8,2,342,62",
+    "description": "左上角组队功能图标条(返回/好友/聊天/升级/菜单, 组队战斗结算奖励页同样保留), 误点好友会打开好友界面挡住结算流程"
+  },
+  {
+    "itemName": "end_3",
+    "roiFront": "210,405,865,118",
+    "roiBack": "210,405,865,118",
+    "description": "结算页奖励物品行(兵藏秘境等结算页自带一排物品, 误触会弹出物品详情浮窗)"
+  },
+  {
+    "itemName": "end_lose_buttons",
+    "roiFront": "210,515,865,90",
+    "roiBack": "210,515,865,90",
+    "description": "败北结算页底部三选项(提升式神御魂/提升阴阳师御灵/再次挑战, 新版UI按钮下沿至y≈595), 误触会弹出\"确认退出当前副本\"对话框且散点无法关闭"
+  },
+  {
+    "itemName": "battle_state_continue",
+    "roiFront": "560,688,160,16",
+    "roiBack": "560,688,160,16",
+    "description": "战斗数据统计插页底部\"点击屏幕继续\"文字行(仅文字笔画密集带 y≈686-704 接收点击, 文字上方散点会被吸收导致页面无法推进)"
+  },
+  {
+    "itemName": "end_reward_rows",
+    "roiFront": "250,149,808,279",
+    "roiBack": "250,149,808,279",
+    "description": "奖励前两排的六列格子、间隙和外沿 16 像素，仅排除普通点击"
+  }
+]

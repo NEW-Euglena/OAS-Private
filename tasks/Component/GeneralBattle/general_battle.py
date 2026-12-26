@@ -27,7 +27,7 @@ from tasks.GameUi.common import RecognizerLike, invoke_task_callable
 from tasks.GameUi.matcher import Matcher, ensure_matcher
 from tasks.GameUi.navigator import GameUi
 from tasks.GameUi.page import page_battle, page_battle_prepare, page_battle_result, page_reward
-from tasks.GameUi.default_pages import reward_details_visible
+from tasks.GameUi.default_pages import click_reward_detail_close, reward_details_visible
 from tasks.GameUi.page_definition import Page
 from tasks.GlobalGame.assets import GlobalGameAssets
 
@@ -125,6 +125,7 @@ class BattleContext:
     reward_blank_closed: bool = False
     # 结算、奖励和未知页交替识别时共享详情弹窗的关闭时限。
     reward_detail_timer: Timer | None = None
+    reward_detail_attempts: int = 0
     # 当前调用是否已进入快速退出路径；该状态只在本次调用内有效。
     quick_exit: bool = False
     # quick_exit 的退出按钮等待窗口；用于容忍页面尚未加载完成时的短暂失败。
@@ -497,6 +498,7 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         context.reward_no_battle_ts = None
         context.reward_blank_closed = False
         context.reward_detail_timer = None
+        context.reward_detail_attempts = 0
         context.quick_exit = bool(config.quick_exit)
         context.quick_exit_timer = None
         context.continuous_count = continuous_count
@@ -694,13 +696,13 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
 
     @cached_property
     def _exclude_button_stage_2(self) -> list[str]:
-        """奖励页需要排除的控件区域资产名(额外排除首行奖励物品)。
+        """普通点击避开前两排及边缘，保留首行单格供主动查看奖励。
 
         组队结算在胜利横幅弹出前即被识别为奖励页, 玩家名片此时已在屏幕上,
         缺少 C_END_PLAYER_CARD 会误触打开队友个人主页, 继而卡死重启。
         """
         return ['C_END_MESSAGE_RIGHT_TOP', 'C_END_MENU_LEFT_TOP', 'C_END_BUFF_AREA_1', 'C_END_BUFF_AREA_2',
-                'C_END_SOUL_RECORD', 'C_END_SOUL_DETAILS', 'C_END_PLAYER_CARD',
+                'C_END_SOUL_RECORD', 'C_END_SOUL_DETAILS', 'C_END_PLAYER_CARD', 'C_END_REWARD_ROWS',
                 'C_END_1_1', 'C_END_1_2', 'C_END_1_3', 'C_END_1_4', 'C_END_1_5', 'C_END_1_6']
 
     def _build_exclude_click(self, areas: list[str], name: str) -> RuleClickExclude:
@@ -720,7 +722,7 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
 
     @cached_property
     def _reward_exclude_click(self) -> RuleClickExclude:
-        """奖励页排除控件与首行奖励物品后的全屏随机点击。"""
+        """奖励页排除控件与前两排奖励物品后的全屏随机点击。"""
         return self._build_exclude_click(self._exclude_button_stage_2, name='reward_exclude_click')
 
     def _handle_result(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
@@ -756,12 +758,16 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
     def _close_reward_details(self, context: BattleContext) -> bool:
         if not reward_details_visible(self):
             context.reward_detail_timer = None
+            context.reward_detail_attempts = 0
             return False
         if context.reward_detail_timer is None:
             context.reward_detail_timer = Timer(5).start()
+            context.reward_detail_attempts = 0
         elif context.reward_detail_timer.reached():
             raise GameStuckError('奖励详情弹窗持续 5 秒未关闭')
-        self.click(GlobalGameAssets.C_BLANK_CLOSE, interval=1.5)
+        if click_reward_detail_close(self, context.reward_detail_attempts):
+            context.reward_detail_attempts += 1
+        # 限频中或已点完三个位置也要等下一帧，不能穿透详情点击底层。
         return True
 
     def _handle_reward(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:

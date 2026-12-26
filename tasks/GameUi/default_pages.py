@@ -463,7 +463,6 @@ page_battle_result = Page(
     category="global",
     priority=25
 )
-page_battle_result.add_enter_success_hooks(lambda _task: settlement_random_click())
 
 page_reward = Page(
     any_of(
@@ -492,6 +491,34 @@ def reward_details_visible(task) -> bool:
     return any(task.appear(rule) for rule in rules)
 
 
+def click_reward_detail_close(task, attempts: int) -> bool:
+    """每次确认详情仍在时只点一次，依次用右下、左侧和底部继续区。"""
+    regions = (GeneralBattleAssets.C_REWARD_DETAIL_RIGHT, GeneralBattleAssets.C_REWARD_DETAIL_LEFT,
+               GeneralBattleAssets.C_BATTLE_STATE_CONTINUE)
+    if attempts >= len(regions):
+        return False
+    # 基础点击按名称限频。切换区域也要等待同一间隔，且不能改动原规则。
+    click = copy(regions[attempts])
+    click.name = 'reward_detail_close'
+    return task.click(click, interval=1.5)
+
+
+def close_navigation_reward_details(task) -> bool:
+    """奖励页入口与未知页共用导航重试记录，限频未点击时不计次数。"""
+    history = task.navigator.unknown_close_history
+    if len(history) >= 6 or not click_reward_detail_close(task, history.count('reward_details')):
+        return False
+    task._record_unknown_close_event('reward_details')
+    return True
+
+
+def handle_battle_result_page(task) -> bool | RuleClick:
+    """详情遮挡结算页时优先关窗，普通结算仍交给原有散点规则。"""
+    if reward_details_visible(task):
+        return close_navigation_reward_details(task)
+    return settlement_random_click()
+
+
 def handle_battle_reward_page(task) -> bool:
     """处理战斗奖励页面(页面跳转才会使用该逻辑)
 
@@ -502,11 +529,12 @@ def handle_battle_reward_page(task) -> bool:
         bool: 执行结果
     """
     if reward_details_visible(task):
-        return task.click(GlobalGameAssets.C_BLANK_CLOSE, interval=1.5)
+        return close_navigation_reward_details(task)
     if task.appear_then_click(GeneralBattleAssets.I_OVER_GHOST, interval=0.8):
         return True
     return task.click(reward_random_click(), interval=0.8)
 
+page_battle_result.add_enter_success_hooks(handle_battle_result_page)
 page_reward.add_enter_success_hooks(handle_battle_reward_page)
 
 page_battle_team_exit = Page(GeneralBattleAssets.I_GB_CHECK_TEAM_EXIT, priority=75)
