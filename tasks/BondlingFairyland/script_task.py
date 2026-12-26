@@ -9,7 +9,7 @@ from cached_property import cached_property
 from datetime import datetime
 from datetime import timedelta, time
 from module.base.timer import Timer
-from module.exception import ScriptError, TaskEnd
+from module.exception import GamePageUnknownError, GameStuckError, ScriptError, TaskEnd
 from module.logger import logger
 from tasks.BondlingFairyland.assets import BondlingFairylandAssets
 from tasks.BondlingFairyland.config import BondlingMode, BondlingClass, BondlingSwitchSoul, BondlingConfig, UserStatus
@@ -444,6 +444,25 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
         self.set_next_run(task='BondlingFairyland', finish=True, success=True)
         raise TaskEnd
 
+    def _read_stone_stock(self) -> int:
+        """连续两次读到相同的有效计数才采用，空识别不能当作零库存。"""
+        previous = None
+        for attempt in range(5):
+            if attempt:
+                sleep(0.3)
+            self.screenshot()
+            if not self.appear(self.I_STONE_SURE):
+                raise GamePageUnknownError('读取鸣契石时召唤界面已消失')
+            value = self.O_B_STONE_NUMBER.ocr(self.device.image)
+            current, remaining, total = value
+            if total <= 0 or not 0 <= current <= total or current + remaining != total:
+                previous = None
+                continue
+            if value == previous:
+                return current
+            previous = value
+        raise GameStuckError('无法确认鸣契石数量，停止本次召唤')
+
     def run_stone(self, bondling_stone_enable: bool):
         """
         使用结契石 进行召唤 契灵
@@ -456,9 +475,7 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
         if not bondling_stone_enable or not self.appear(self.I_STONE_SURE):
             self.ui_click_until_disappear(self.I_STONE_CLOSE, interval=1.2)
             return False
-        cu, res, total = self.O_B_STONE_NUMBER.ocr(self.device.image)
-        # 如果没有石头了
-        if cu == 0 and cu + res == total:
+        if self._read_stone_stock() == 0:
             self.ui_click_until_disappear(self.I_STONE_CLOSE, interval=1.2)
             logger.warning(f'已经没有鸣契石召唤契灵了')
             return False
