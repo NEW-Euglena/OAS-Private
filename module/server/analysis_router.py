@@ -26,6 +26,7 @@ from fastapi import APIRouter, HTTPException, Query
 from pydantic import BaseModel, Field
 
 from module.server.api_logger import ApiLoggingRoute
+from module.server.log_stats import parse_run_end
 
 PROJECT_ROOT = Path.cwd().resolve()
 LOG_ROOT = (PROJECT_ROOT / "log").resolve()
@@ -37,7 +38,6 @@ _LINE_RE = re.compile(
     r"\s*(?P<src>\S+)\s*\|\s*(?P<level>[A-Z]+)\s*\|\s?(?P<msg>.*)$"
 )
 _TASK_START_RE = re.compile(r"(?:Start task|开始任务)\s+`(?P<task>[A-Za-z0-9_]+)`")
-_TASK_END_RE = re.compile(r"(?:End task|任务)\s+`(?P<task>[A-Za-z0-9_]+)`\s*(?:ended|结束)?")
 _TASK_ENDED_LEGACY_RE = re.compile(r"^(?P<task>[A-Za-z0-9_]+)\s+task ended\b")
 _CLICK_RE = re.compile(r"(?:Click|点击)\s*\(\s*(\d+)\s*,\s*(\d+)\s*\)(?:\s*@\s*(?P<name>\S+))?")
 _SWIPE_RE = re.compile(
@@ -79,7 +79,7 @@ class RunItem(BaseModel):
     duration_seconds: float
     click_count: int
     swipe_count: int
-    failed: bool = Field(description="无操作且未正常结束的运行段")
+    failed: bool = Field(description="明确失败或异常终止，以及没有操作和结束标记的旧记录")
 
 
 class AnalysisDayResponse(BaseModel):
@@ -252,8 +252,12 @@ def build_analysis(script_name: str, target_day: date_cls, task_filter: str = ""
                     raw_runs.append(current)
                     continue
                 if current is not None:
-                    me_end = _TASK_END_RE.search(msg) or _TASK_ENDED_LEGACY_RE.match(msg)
-                    if me_end:
+                    ended = parse_run_end(msg.strip())
+                    legacy = _TASK_ENDED_LEGACY_RE.match(msg)
+                    if legacy:
+                        ended = (legacy.group("task"), "ended")
+                    if ended and (not ended[0] or ended[0].lower() == current["task"].lower()):
+                        current["status"] = ended[1]
                         current["end"] = ts
                         current["explicit_end"] = True
                         current = None
@@ -362,7 +366,8 @@ def build_analysis(script_name: str, target_day: date_cls, task_filter: str = ""
             "duration_seconds": round((run["clip_end"] - run["clip_start"]).total_seconds(), 1),
             "click_count": clicks,
             "swipe_count": swipes,
-            "failed": (clicks == 0 and swipes == 0) and not run["explicit_end"],
+            "failed": run.get("status") in {"failed", "abnormal"} or (
+                clicks == 0 and swipes == 0 and not run["explicit_end"]),
         })
     run_payloads.sort(key=lambda r: r["start_iso"], reverse=True)
 

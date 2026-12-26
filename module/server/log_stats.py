@@ -25,7 +25,7 @@ _TASK_ENDED_RE = re.compile(r"^(?P<title>.+?)\s+task ended\b", re.IGNORECASE)
 # 战斗/启动分隔线标题需同时兼容中文化前后的日志格式
 _SCHEDULE_START_RE = re.compile(r"(?:开始任务|Start task)\s+`(?P<task>\w+)`")
 _SCHEDULE_END_RE = re.compile(
-    r"(?:任务\s+`(?P<task>\w+)`\s*执行结束|End task\s+`(?P<legacy>\w+)`(?:\s+ended)?)"
+    r"(?:任务\s+`(?P<task>\w+)`\s*(?:执行)?结束|End task\s+`(?P<legacy>\w+)`(?:\s+ended)?)"
     r"(?:\s+\(result=(?P<result>completed|failed|waiting|abnormal|stopped|interrupted|delayed)\))?"
 )
 _PROCESS_END_RE = re.compile(r"^\[脚本进程\] 调度停止 \(result=(stopped|interrupted)\)$")
@@ -36,6 +36,20 @@ _SIX_REALMS_TASK_NAMES = {
     "MOONSEA": "MoonSea",
     "PEACOCKKINGDOM": "PeacockKingdom",
 }
+
+
+def parse_run_end(message: str) -> tuple[str, str] | None:
+    """统计与操作回放共用的结束标记。进程停止时任务名为空。"""
+    stopped = _PROCESS_END_RE.fullmatch(message)
+    if stopped:
+        return "", stopped.group(1)
+    ended = _SCHEDULE_END_RE.search(message)
+    if ended:
+        return ended.group("task") or ended.group("legacy"), ended.group("result") or "ended"
+    if message == "[脚本] 请求人工接管" or (
+            message.startswith("[脚本进程] 运行脚本 ") and message.endswith(" 失败")):
+        return "", "abnormal"
+    return None
 
 
 @dataclass
@@ -296,23 +310,17 @@ class LogStatsParser:
             self._active_battle.last_time = ts
 
         if self._active_task is not None:
-            ended = _SCHEDULE_END_RE.search(message)
-            stopped = _PROCESS_END_RE.fullmatch(message)
-            if stopped:
-                self._finish_run(stopped.group(1))
-                return
+            ended = parse_run_end(message)
             if ended:
-                task = ended.group("task") or ended.group("legacy")
-                if ((self._six_realms_active and self._is_six_realms_title(task))
+                task, status = ended
+                if (not task or (self._six_realms_active and self._is_six_realms_title(task))
                         or self._normalize_title(task) == self._normalize_title(self._active_task.name)):
-                    self._finish_run(ended.group("result") or self._active_task.status_hint or "ended")
+                    if status == "ended" and self._active_task.status_hint:
+                        status = self._active_task.status_hint
+                    self._finish_run(status)
                 return
             if message.startswith("[协同] 等待:") and f"; {self._active_task.name} 将在 " in message:
                 self._active_task.status_hint = "failed" if "(未运行)" in message else "waiting"
-            if message == "[脚本] 请求人工接管" or (
-                    message.startswith("[脚本进程] 运行脚本 ") and message.endswith(" 失败")):
-                self._finish_run("abnormal")
-                return
 
         task_ended_title = self._extract_task_ended_title(line)
         if task_ended_title is not None:
