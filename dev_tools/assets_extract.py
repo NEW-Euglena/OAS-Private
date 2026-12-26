@@ -105,6 +105,34 @@ class ClickExtractor:
         return description + name
 
 
+class ScatterExtractor:
+
+    def __init__(self, file: str, data: list) -> None:
+        self._result = '\n\n\t# 多边形散点规则\n'
+        for item in data:
+            self._result += self.extract_item(item)
+
+    @property
+    def result(self) -> str:
+        return self._result
+
+    @staticmethod
+    def extract_item(item) -> str:
+        description = '\t# ' + ' '.join(item.get('description', '').splitlines()) + '\n'
+        points = ", ".join(
+            f"({int(x)}, {int(y)})"
+            for x, y in item["polygon"]
+        )
+        name = f'\tC_{name_transform(item["itemName"])} = RuleScatter(' \
+               f'roi_front=({item["roiFront"]}), ' \
+               f'roi_back=({item["roiBack"]}), ' \
+               f'polygon=[{points}], ' \
+               f'focus_count={int(item["focusCount"])}, ' \
+               f'functional={bool(item.get("functional", False))}, ' \
+               f'name="{item["itemName"]}")\n'
+        return description + name
+
+
 class LongClickExtractor:
 
     def __init__(self, file: str, data: list) -> None:
@@ -315,7 +343,7 @@ class AssetsExtractor:
         """
         item = data[0]
         return ('roiFront' in item and 'roiBack' in item
-                and not any(key in item for key in ('imageName', 'keyword', 'duration', 'mode')))
+                and not any(key in item for key in ('imageName', 'keyword', 'duration', 'mode', 'polygon')))
 
     @classmethod
     def is_scatter_file(cls, data: list) -> bool:

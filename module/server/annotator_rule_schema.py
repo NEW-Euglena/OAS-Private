@@ -81,6 +81,22 @@ RULE_TYPE_SCHEMAS: OrderedDict[str, dict[str, Any]] = OrderedDict(
                 {"key": "description", "label": "description", "control": "textarea", "default": "", "full": True},
             ],
         },
+        "scatter": {
+            "type": "scatter",
+            "label": "RuleScatter · 钢笔多边形",
+            "capabilities": {
+                "supports_test": False,
+                "supports_crop": False,
+                "supports_image_preview": False,
+                "shared_roi_back": False,
+            },
+            "fields": [
+                {"key": "itemName", "label": "itemName", "control": "text", "default": "new"},
+                {"key": "focusCount", "label": "重心数（声明值）", "control": "number", "default": 8},
+                {"key": "functional", "label": "功能点击", "control": "checkbox", "default": False},
+                {"key": "description", "label": "description", "control": "textarea", "default": "", "full": True},
+            ],
+        },
         "swipe": {
             "type": "swipe",
             "label": "RuleSwipe",

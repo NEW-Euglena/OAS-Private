@@ -55,6 +55,11 @@
     testOverlayActive: false,
     testRoiFront: "",
     testRoiBack: "",
+    polygonDrawing: false,
+    polygonContinueDrawing: false,
+    polygonSelecting: false,
+    polygonSelectedIndex: -1,
+    polygonDragPointerId: null,
 
     imagePreviewCache: new Map(),
     activeRuleImageExists: false,
@@ -108,6 +113,17 @@
     roiBackValue: document.getElementById("roiBackValue"),
     testRoiFront: document.getElementById("testRoiFront"),
     testRoiBack: document.getElementById("testRoiBack"),
+    polygonOverlay: document.getElementById("polygonOverlay"),
+    polygonPath: document.getElementById("polygonPath"),
+    polygonVertices: document.getElementById("polygonVertices"),
+    polygonToolbar: document.getElementById("polygonToolbar"),
+    polygonPenBtn: document.getElementById("polygonPenBtn"),
+    polygonFinishBtn: document.getElementById("polygonFinishBtn"),
+    polygonClearBtn: document.getElementById("polygonClearBtn"),
+    polygonContinueBtn: document.getElementById("polygonContinueBtn"),
+    polygonSelectBtn: document.getElementById("polygonSelectBtn"),
+    polygonUndoBtn: document.getElementById("polygonUndoBtn"),
+    polygonHint: document.getElementById("polygonHint"),
     outputLog: document.getElementById("outputLog"),
     clearOutputBtn: document.getElementById("clearOutputBtn"),
 
@@ -237,6 +253,9 @@
       for (const optionValue of field.options || []) {
         createOption(control, optionValue, optionValue);
       }
+    } else if (field.control === "checkbox") {
+      control = document.createElement("input");
+      control.type = "checkbox";
     } else {
       control = document.createElement("input");
       control.type = field.control === "number" ? "number" : "text";
@@ -295,19 +314,17 @@
     if (!element) {
       return;
     }
-    const eventName = element.tagName === "SELECT" ? "change" : "input";
+    const eventName = element.tagName === "SELECT" || element.type === "checkbox"
+      ? "change"
+      : "input";
     element.addEventListener(eventName, () => updateRuleFromForm(fieldKey));
   }
 
   function bindDynamicFieldEvents() {
-    bindRuleFieldChange(el.itemName, "itemName");
-    bindRuleFieldChange(el.imageName, "imageName");
-    bindRuleFieldChange(el.method, "method");
-    bindRuleFieldChange(el.threshold, "threshold");
-    bindRuleFieldChange(el.mode, "mode");
-    bindRuleFieldChange(el.keyword, "keyword");
-    bindRuleFieldChange(el.duration, "duration");
-    bindRuleFieldChange(el.description, "description");
+    for (const field of getRuleFields()) {
+      const element = document.getElementById(getRuleFieldDomId(field.key));
+      bindRuleFieldChange(element, field.key);
+    }
 
     if (el.listName) {
       el.listName.addEventListener("input", () => {
@@ -374,12 +391,19 @@
     if (!element) {
       return;
     }
+    if (element.type === "checkbox") {
+      element.checked = Boolean(value);
+      return;
+    }
     element.value = value ?? "";
   }
 
   function readFieldValue(field, element) {
     if (!element) {
       return field.default ?? "";
+    }
+    if (field.control === "checkbox") {
+      return Boolean(element.checked);
     }
     if (field.control === "number") {
       const raw = String(element.value || "").trim();
@@ -757,6 +781,415 @@
     return `${Math.round(x)},${Math.round(y)},${Math.max(1, Math.round(w))},${Math.max(1, Math.round(h))}`;
   }
 
+  function isScatterRule() {
+    const rule = getCurrentRule();
+    return Boolean(rule && state.ruleType === "scatter");
+  }
+
+  function getPolygonPoints(rule = getCurrentRule()) {
+    if (!rule || !Array.isArray(rule.polygon)) {
+      return [];
+    }
+    return rule.polygon
+      .filter((point) => Array.isArray(point) && point.length === 2)
+      .map((point) => [Number(point[0]), Number(point[1])])
+      .filter(([x, y]) => Number.isFinite(x) && Number.isFinite(y));
+  }
+
+  // 完成绘制和保存前均检查闭合边，拖动期间允许暂时出现无效形状。
+  function polygonError(points) {
+    const n = points.length;
+    if (n < 3) return "多边形至少需要三个顶点";
+    if (new Set(points.map(([x, y]) => x + "," + y)).size !== n) {
+      return "多边形不能包含重复顶点";
+    }
+    const side = ([x, y], [u, v], [p, q]) => (u - x) * (q - y) - (v - y) * (p - x);
+    const overlaps = (a, b, c, d) =>
+      Math.max(Math.min(a, b), Math.min(c, d)) <= Math.min(Math.max(a, b), Math.max(c, d));
+    let twiceArea = 0;
+    for (let i = 0; i < n; i++) {
+      const a = points[i], b = points[(i + 1) % n];
+      twiceArea += a[0] * b[1] - a[1] * b[0];
+      for (let j = i + 2; j < n; j++) {
+        if ((j + 1) % n === i) continue;
+        const c = points[j], d = points[(j + 1) % n];
+        if (overlaps(a[0], b[0], c[0], d[0]) && overlaps(a[1], b[1], c[1], d[1]) &&
+            side(a, b, c) * side(a, b, d) <= 0 && side(c, d, a) * side(c, d, b) <= 0) {
+          return "多边形边线不能相交";
+        }
+      }
+    }
+    return twiceArea === 0 ? "多边形面积必须大于 0" : "";
+  }
+
+  function setPolygonBoundingRoi(rule) {
+    const points = getPolygonPoints(rule);
+    if (points.length < 1) {
+      el.roiFrontValue.value = el.roiBackValue.value = "";
+      return;
+    }
+    const xs = points.map(([x]) => x);
+    const ys = points.map(([, y]) => y);
+    rule.roiFront = formatRoiFromNumbers(
+      Math.min(...xs),
+      Math.min(...ys),
+      Math.max(...xs) - Math.min(...xs) + 1,
+      Math.max(...ys) - Math.min(...ys) + 1,
+    );
+    rule.roiBack = rule.roiFront;
+    el.roiFrontValue.value = rule.roiFront;
+    el.roiBackValue.value = rule.roiBack;
+  }
+
+  function stagePointToNatural(event) {
+    const viewport = getRoiViewport();
+    const rect = el.imageStage.getBoundingClientRect();
+    const stageX = event.clientX - rect.left;
+    const stageY = event.clientY - rect.top;
+    if (
+      stageX < viewport.left || stageX > viewport.left + viewport.width
+      || stageY < viewport.top || stageY > viewport.top + viewport.height
+    ) {
+      return null;
+    }
+    return [
+      Math.min(viewport.naturalWidth - 1, Math.round(stageToNaturalX(stageX, viewport))),
+      Math.min(viewport.naturalHeight - 1, Math.round(stageToNaturalY(stageY, viewport))),
+    ];
+  }
+
+  function renderPolygonCanvas() {
+    const showToolbar = state.ruleType === "scatter";
+    const polygonMode = isScatterRule();
+    el.polygonToolbar.classList.toggle("hidden", !showToolbar);
+    el.polygonOverlay.classList.toggle("hidden", !polygonMode);
+    el.roiFront.classList.toggle("hidden", polygonMode || !el.mainImage.src);
+    el.roiBack.classList.toggle("hidden", polygonMode || !el.mainImage.src);
+    el.roiFrontValue.readOnly = polygonMode;
+    el.roiBackValue.readOnly = polygonMode;
+
+    const stageSize = getStageSize();
+    el.polygonOverlay.setAttribute(
+      "viewBox",
+      `0 0 ${stageSize.width} ${stageSize.height}`,
+    );
+    el.polygonOverlay.setAttribute("preserveAspectRatio", "none");
+
+    if (!polygonMode) {
+      el.polygonPath.setAttribute("points", "");
+      el.polygonVertices.replaceChildren();
+      el.polygonPenBtn.classList.remove("active");
+      el.polygonContinueBtn.classList.remove("active");
+      el.polygonSelectBtn.classList.remove("active");
+      el.polygonFinishBtn.disabled = true;
+      el.polygonContinueBtn.disabled = true;
+      el.polygonSelectBtn.disabled = true;
+      el.polygonUndoBtn.disabled = true;
+      el.polygonHint.textContent = "选择“钢笔多边形”后在画布上依次落点。";
+      return;
+    }
+
+    const viewport = getRoiViewport();
+    const stagePoints = getPolygonPoints().map(([x, y]) => [
+      naturalToStageX(x, viewport),
+      naturalToStageY(y, viewport),
+    ]);
+    el.polygonPath.setAttribute(
+      "points",
+      stagePoints.map(([x, y]) => `${Math.round(x)},${Math.round(y)}`).join(" "),
+    );
+    el.polygonVertices.replaceChildren();
+    for (const [index, [x, y]] of stagePoints.entries()) {
+      const vertex = document.createElementNS("http://www.w3.org/2000/svg", "circle");
+      const classes = ["polygon-vertex"];
+      if (index === state.polygonSelectedIndex) {
+        classes.push("selected");
+        if (state.polygonDragPointerId !== null) {
+          classes.push("dragging");
+        }
+      }
+      vertex.setAttribute("class", classes.join(" "));
+      vertex.dataset.polygonIndex = String(index);
+      vertex.setAttribute("cx", String(Math.round(x)));
+      vertex.setAttribute("cy", String(Math.round(y)));
+      vertex.setAttribute("r", "6");
+      el.polygonVertices.appendChild(vertex);
+    }
+
+    const pointCount = stagePoints.length;
+    el.polygonPenBtn.classList.toggle(
+      "active",
+      state.polygonDrawing && !state.polygonContinueDrawing,
+    );
+    el.polygonContinueBtn.classList.toggle(
+      "active",
+      state.polygonDrawing && state.polygonContinueDrawing,
+    );
+    el.polygonSelectBtn.classList.toggle("active", state.polygonSelecting);
+    el.polygonFinishBtn.disabled = pointCount < 3 || !state.polygonDrawing;
+    el.polygonContinueBtn.disabled = pointCount < 1;
+    el.polygonSelectBtn.disabled = pointCount < 1;
+    el.polygonUndoBtn.disabled = pointCount < 1;
+    if (state.polygonDrawing) {
+      el.polygonHint.textContent = state.polygonContinueDrawing
+        ? `已接续 ${pointCount} 个节点，下次点击将追加新节点。`
+        : `已落 ${pointCount} 点，继续点击画布添加下一个节点。`;
+    } else if (state.polygonSelecting) {
+      el.polygonHint.textContent = state.polygonSelectedIndex >= 0
+        ? `已选中第 ${state.polygonSelectedIndex + 1} 个节点，可拖动调整。`
+        : "拖动节点可调整位置，点击边线可插入新节点。";
+    } else {
+      el.polygonHint.textContent = `当前 ${pointCount} 个顶点，可选中调整。点击保存后生效。`;
+    }
+  }
+
+  function beginPolygonDrawing() {
+    if (getPolygonPoints().length > 0) {
+      continuePolygonDrawing();
+    } else {
+      clearPolygonDrawing();
+    }
+  }
+
+  function finishPolygonDrawing() {
+    const rule = getCurrentRule();
+    if (!isScatterRule()) return;
+    const error = polygonError(getPolygonPoints(rule));
+    if (error) {
+      showMessage(error, "error");
+      return;
+    }
+    state.polygonDrawing = false;
+    state.polygonContinueDrawing = false;
+    state.polygonSelecting = false;
+    state.polygonSelectedIndex = -1;
+    state.polygonDragPointerId = null;
+    setPolygonBoundingRoi(rule);
+    markDirty();
+    renderPolygonCanvas();
+  }
+
+  function clearPolygonDrawing() {
+    const rule = getCurrentRule();
+    if (!rule || state.ruleType !== "scatter") {
+      return;
+    }
+    rule.polygon = [];
+    setPolygonBoundingRoi(rule);
+    state.polygonDrawing = true;
+    state.polygonContinueDrawing = false;
+    state.polygonSelecting = false;
+    state.polygonSelectedIndex = -1;
+    state.polygonDragPointerId = null;
+    markDirty();
+    renderPolygonCanvas();
+  }
+
+  function continuePolygonDrawing() {
+    if (!isScatterRule() || getPolygonPoints().length < 1) {
+      showMessage("当前没有可继续绘制的多边形节点", "error");
+      return;
+    }
+    state.polygonDrawing = true;
+    state.polygonContinueDrawing = true;
+    state.polygonSelecting = false;
+    state.polygonSelectedIndex = -1;
+    state.polygonDragPointerId = null;
+    renderPolygonCanvas();
+  }
+
+  function selectPolygonNode() {
+    if (!isScatterRule() || getPolygonPoints().length < 1) {
+      showMessage("当前没有可选择的多边形节点", "error");
+      return;
+    }
+    state.polygonSelecting = !state.polygonSelecting;
+    state.polygonDrawing = false;
+    state.polygonContinueDrawing = false;
+    state.polygonSelectedIndex = -1;
+    state.polygonDragPointerId = null;
+    renderPolygonCanvas();
+  }
+
+  function undoPolygonNode() {
+    const rule = getCurrentRule();
+    const points = getPolygonPoints(rule);
+    if (!isScatterRule() || points.length < 1) {
+      return;
+    }
+    points.pop();
+    rule.polygon = points;
+    state.polygonDrawing = true;
+    state.polygonContinueDrawing = true;
+    state.polygonSelecting = false;
+    state.polygonSelectedIndex = -1;
+    state.polygonDragPointerId = null;
+    setPolygonBoundingRoi(rule);
+    markDirty();
+    renderPolygonCanvas();
+  }
+
+  function addPolygonPoint(event) {
+    if (!isScatterRule() || !state.polygonDrawing) {
+      return;
+    }
+    event.preventDefault();
+    const point = stagePointToNatural(event);
+    if (!point) {
+      return;
+    }
+    const rule = getCurrentRule();
+    rule.polygon = getPolygonPoints(rule);
+    if (rule.polygon.length >= 3) {
+      const viewport = getRoiViewport();
+      const rect = el.imageStage.getBoundingClientRect();
+      const firstX = naturalToStageX(rule.polygon[0][0], viewport);
+      const firstY = naturalToStageY(rule.polygon[0][1], viewport);
+      if (Math.hypot(event.clientX - rect.left - firstX, event.clientY - rect.top - firstY) <= 10) {
+        finishPolygonDrawing();
+        return;
+      }
+    }
+    rule.polygon.push(point);
+    setPolygonBoundingRoi(rule);
+    markDirty();
+    renderPolygonCanvas();
+  }
+
+  function findPolygonSegmentAtPointer(event, tolerance = 10) {
+    const points = getPolygonPoints();
+    if (points.length < 2) {
+      return null;
+    }
+
+    const viewport = getRoiViewport();
+    const rect = el.imageStage.getBoundingClientRect();
+    const pointerX = event.clientX - rect.left;
+    const pointerY = event.clientY - rect.top;
+    let nearest = null;
+
+    for (let index = 0; index < points.length; index += 1) {
+      const nextIndex = (index + 1) % points.length;
+      const [startNaturalX, startNaturalY] = points[index];
+      const [endNaturalX, endNaturalY] = points[nextIndex];
+      const startX = naturalToStageX(startNaturalX, viewport);
+      const startY = naturalToStageY(startNaturalY, viewport);
+      const endX = naturalToStageX(endNaturalX, viewport);
+      const endY = naturalToStageY(endNaturalY, viewport);
+      const deltaX = endX - startX;
+      const deltaY = endY - startY;
+      const lengthSquared = deltaX * deltaX + deltaY * deltaY;
+      if (lengthSquared <= Number.EPSILON) {
+        continue;
+      }
+
+      const ratio = Math.max(0, Math.min(1,
+        ((pointerX - startX) * deltaX + (pointerY - startY) * deltaY)
+        / lengthSquared,
+      ));
+      const projectedX = startX + ratio * deltaX;
+      const projectedY = startY + ratio * deltaY;
+      const distance = Math.hypot(pointerX - projectedX, pointerY - projectedY);
+      if (distance > tolerance || (nearest && distance >= nearest.distance)) {
+        continue;
+      }
+
+      nearest = {
+        distance,
+        insertIndex: index + 1,
+        point: [
+          Math.round(startNaturalX + ratio * (endNaturalX - startNaturalX)),
+          Math.round(startNaturalY + ratio * (endNaturalY - startNaturalY)),
+        ],
+      };
+    }
+    return nearest;
+  }
+
+  function handlePolygonPointerDown(event) {
+    if (!isScatterRule() || event.button !== 0 || !event.isPrimary) {
+      return;
+    }
+    if (!state.polygonSelecting) {
+      addPolygonPoint(event);
+      return;
+    }
+
+    const vertex = event.target.closest
+      ? event.target.closest(".polygon-vertex")
+      : null;
+    if (!vertex) {
+      const segment = findPolygonSegmentAtPointer(event);
+      if (!segment) {
+        state.polygonSelectedIndex = -1;
+        renderPolygonCanvas();
+        return;
+      }
+
+      event.preventDefault();
+      const rule = getCurrentRule();
+      const points = getPolygonPoints(rule);
+      points.splice(segment.insertIndex, 0, segment.point);
+      rule.polygon = points;
+      state.polygonSelectedIndex = segment.insertIndex;
+      state.polygonDragPointerId = event.pointerId;
+      el.imageStage.setPointerCapture(event.pointerId);
+      setPolygonBoundingRoi(rule);
+      markDirty();
+      renderPolygonCanvas();
+      return;
+    }
+
+    const index = Number.parseInt(vertex.dataset.polygonIndex || "-1", 10);
+    if (!Number.isInteger(index) || index < 0) {
+      return;
+    }
+    event.preventDefault();
+    state.polygonSelectedIndex = index;
+    state.polygonDragPointerId = event.pointerId;
+    el.imageStage.setPointerCapture(event.pointerId);
+    renderPolygonCanvas();
+  }
+
+  function dragPolygonNode(event) {
+    if (
+      state.polygonDragPointerId === null
+      || event.pointerId !== state.polygonDragPointerId
+      || state.polygonSelectedIndex < 0
+    ) {
+      return;
+    }
+    event.preventDefault();
+    const point = stagePointToNatural(event);
+    if (!point) {
+      return;
+    }
+    const rule = getCurrentRule();
+    const points = getPolygonPoints(rule);
+    if (state.polygonSelectedIndex >= points.length) {
+      return;
+    }
+    points[state.polygonSelectedIndex] = point;
+    rule.polygon = points;
+    setPolygonBoundingRoi(rule);
+    markDirty();
+    renderPolygonCanvas();
+  }
+
+  function finishPolygonNodeDrag(event) {
+    if (
+      state.polygonDragPointerId === null
+      || event.pointerId !== state.polygonDragPointerId
+    ) {
+      return;
+    }
+    if (el.imageStage.hasPointerCapture(event.pointerId)) {
+      el.imageStage.releasePointerCapture(event.pointerId);
+    }
+    state.polygonDragPointerId = null;
+    renderPolygonCanvas();
+  }
+
   function applyBoxFromRoi(box, roiText) {
     const viewport = getRoiViewport();
     const [x, y, w, h] = parseRoi(roiText);
@@ -843,6 +1276,7 @@
       el.testRoiFront.classList.add("hidden");
       el.testRoiBack.classList.add("hidden");
       updateRoiViewport();
+      renderPolygonCanvas();
       return;
     }
     el.mainImage.src = url;
@@ -850,6 +1284,7 @@
     el.roiFront.classList.remove("hidden");
     el.roiBack.classList.remove("hidden");
     renderTestOverlay();
+    renderPolygonCanvas();
   }
 
   function updateSelectedImageCount() {
@@ -1191,15 +1626,18 @@
     const front = boxToRoi(el.roiFront);
     const back = boxToRoi(el.roiBack);
 
-    rule.roiFront = front;
-    if (state.ruleType === "list") {
-      state.listMeta.roiBack = back;
+    if (isScatterRule()) {
+      setPolygonBoundingRoi(rule);
     } else {
-      rule.roiBack = back;
+      rule.roiFront = front;
+      el.roiFrontValue.value = front;
+      if (state.ruleType === "list") {
+        state.listMeta.roiBack = back;
+      } else {
+        rule.roiBack = back;
+      }
+      el.roiBackValue.value = back;
     }
-
-    el.roiFrontValue.value = front;
-    el.roiBackValue.value = back;
     markDirty();
   }
 
@@ -1282,6 +1720,7 @@
       clampBox(el.roiFront);
       clampBox(el.roiBack);
       renderTestOverlay();
+      renderPolygonCanvas();
       return;
     }
     const front = rule.roiFront || "0,0,100,100";
@@ -1291,6 +1730,7 @@
     clampBox(el.roiFront);
     clampBox(el.roiBack);
     renderTestOverlay();
+    renderPolygonCanvas();
   }
 
   function setupRoiBox(box) {
@@ -1489,6 +1929,9 @@
     if (type === "list") {
       delete rule.description;
     }
+    if (type === "scatter") {
+      rule.polygon = [];
+    }
     return rule;
   }
 
@@ -1509,7 +1952,12 @@
   }
 
   function cloneRules(rules) {
-    return (rules || []).map((rule) => ({ ...rule }));
+    return (rules || []).map((rule) => ({
+      ...rule,
+      polygon: Array.isArray(rule.polygon)
+        ? rule.polygon.map((point) => Array.isArray(point) ? [...point] : point)
+        : rule.polygon,
+    }));
   }
 
   function updateFieldVisibility() {
@@ -1843,6 +2291,12 @@
 
     fillListMetaForm();
     updateFieldVisibility();
+    state.polygonDrawing = state.ruleType === "scatter" && getPolygonPoints(rule).length < 3;
+    state.polygonContinueDrawing = state.polygonDrawing && getPolygonPoints(rule).length > 0;
+    state.polygonSelecting = false;
+    state.polygonSelectedIndex = -1;
+    state.polygonDragPointerId = null;
+    renderPolygonCanvas();
   }
 
   function updateRuleFromForm(changedField = "") {
@@ -2347,6 +2801,12 @@
 
     syncRoiToRule();
 
+    if (state.ruleType === "scatter") {
+      for (const rule of state.rules) {
+        const error = polygonError(getPolygonPoints(rule));
+        if (error) throw new Error(`散点规则 ${rule.itemName || "unnamed"} 的${error}`);
+      }
+    }
 
     const rules = state.rules.map((rule) => {
       const cleaned = { ...rule };
@@ -2888,6 +3348,29 @@
     el.captureBtn.addEventListener("click", withError(captureEmulatorFrame));
 
     el.mainImage.addEventListener("load", adjustStageByImage);
+    // 由 ROI 画布本身接收钢笔事件，避免空 SVG 在不同浏览器中的
+    // 命中测试行为导致无法落点。
+    el.imageStage.addEventListener("pointerdown", handlePolygonPointerDown);
+    el.imageStage.addEventListener("pointermove", dragPolygonNode);
+    el.imageStage.addEventListener("pointerup", finishPolygonNodeDrag);
+    el.imageStage.addEventListener("pointercancel", finishPolygonNodeDrag);
+    el.polygonPenBtn.addEventListener("click", beginPolygonDrawing);
+    el.polygonFinishBtn.addEventListener("click", finishPolygonDrawing);
+    el.polygonClearBtn.addEventListener("click", clearPolygonDrawing);
+    el.polygonContinueBtn.addEventListener("click", continuePolygonDrawing);
+    el.polygonSelectBtn.addEventListener("click", selectPolygonNode);
+    el.polygonUndoBtn.addEventListener("click", undoPolygonNode);
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.polygonDrawing) {
+        finishPolygonDrawing();
+      } else if (event.key === "Escape" && state.polygonSelecting) {
+        state.polygonSelecting = false;
+        state.polygonContinueDrawing = false;
+        state.polygonSelectedIndex = -1;
+        state.polygonDragPointerId = null;
+        renderPolygonCanvas();
+      }
+    });
 
     if (el.zoomOutBtn) {
       el.zoomOutBtn.addEventListener("click", () => zoomByStep(-1));
