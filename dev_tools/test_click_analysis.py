@@ -13,6 +13,26 @@ def entry(time, text, src='script'):
 
 
 class ClickAnalysisTests(unittest.TestCase):
+    def test_trend_uses_actual_log_days_and_control_clicks(self):
+        rows = [entry('01:00:00', '点击 (1, 2) @ 随机位置', 'control').replace(
+            '01-02', f'01-{day:02d}') for day in [1, 2, 3, 5, 7, 9, 10, 12]]
+        rows.extend([
+            entry('01:00:01', 'Click (1, 2) @ SAFE_RANDOM_CLICK', 'control'),
+            entry('01:00:02', 'Click (1, 2) @ random_click'),
+            entry('01:00:03', '滑动 (1, 2) -> (4, 5) @ random', 'control'),
+            entry('01:00:04', '无点击').replace('01-02', '01-03'),
+        ])
+        rows[2] = rows[-1]
+        with TemporaryDirectory() as tmp, patch.object(router, 'LOG_ROOT', Path(tmp)):
+            (Path(tmp) / '2026-01-01_demo.txt').write_text('\n'.join(rows), encoding='utf8')
+            data = router.build_analysis('demo', date(2026, 1, 2), 'Duel')
+            self.assertEqual(data['operations'], [])
+            self.assertEqual(data['random_click_trend'], {
+                '2026-01-02': 2, '2026-01-03': 0, '2026-01-05': 1, '2026-01-07': 1,
+                '2026-01-09': 1, '2026-01-10': 1, '2026-01-12': 1,
+            })
+            self.assertEqual(router.build_analysis('other', date.today())['random_click_trend'], {})
+
     def test_filtered_and_all_click_counts(self):
         rows = [
             entry('03:59:57', '[脚本] 调度: 开始任务 `Duel`'),

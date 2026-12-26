@@ -89,6 +89,7 @@ class AnalysisDayResponse(BaseModel):
     canvas_height: int = CANVAS_HEIGHT
     total_click_count: int
     total_swipe_count: int
+    random_click_trend: dict[str, int] = Field(default_factory=dict, description="全实例最近七个有日志日期的随机点击数")
     total_runtime_seconds: float
     tasks: list[str] = Field(description="当天出现过的任务 CamelCase 名（可作为 task= 过滤值）")
     runs: list[RunItem]
@@ -234,6 +235,8 @@ def build_analysis(script_name: str, target_day: date_cls, task_filter: str = ""
 
     raw_runs: list[dict[str, Any]] = []  # {task, start, end|None, explicit_end}
     raw_ops: list[dict[str, Any]] = []   # {ts, type, x1, y1, x2|None, y2|None, name}
+    # 趋势与当天的任务筛选独立，按行内时间统计，跨午夜的日志也归到实际日期。
+    trend: dict[date_cls, int] = {}
     for path in _script_files(script_name):
         current: dict[str, Any] | None = None
         with path.open("r", encoding="utf-8", errors="ignore") as f:
@@ -242,6 +245,8 @@ def build_analysis(script_name: str, target_day: date_cls, task_filter: str = ""
                 if not m:
                     continue
                 ts = _parse_ts(m.group("ts"))
+                day = ts.date()
+                trend.setdefault(day, 0)
                 src, msg = m.group("src"), m.group("msg")
 
                 ms_start = _TASK_START_RE.search(msg)
@@ -267,12 +272,19 @@ def build_analysis(script_name: str, target_day: date_cls, task_filter: str = ""
                     continue
                 click = _CLICK_RE.search(msg)
                 if click:
+                    name = (click.group("name") or "").strip()
+                    if "random" in name.lower() or "随机" in name:
+                        trend[day] += 1
+                    if day != target_day:
+                        continue
                     raw_ops.append({
                         "ts": ts, "type": "click",
                         "x1": int(click.group(1)), "y1": int(click.group(2)),
                         "x2": None, "y2": None,
-                        "name": (click.group("name") or "").strip(),
+                        "name": name,
                     })
+                    continue
+                if day != target_day:
                     continue
                 swipe = _SWIPE_RE.search(msg)
                 if swipe:
@@ -322,8 +334,6 @@ def build_analysis(script_name: str, target_day: date_cls, task_filter: str = ""
     operations: list[dict[str, Any]] = []
     task_names: set[str] = set()
     for op in raw_ops:
-        if not (day_start <= op["ts"] <= day_end):
-            continue
         run_idx = _locate_run_index(op["ts"])
         op_task = runs[run_idx]["task"] if run_idx >= 0 else ""
         if task_filter and op_task != task_filter:
@@ -386,6 +396,7 @@ def build_analysis(script_name: str, target_day: date_cls, task_filter: str = ""
         "canvas_height": CANVAS_HEIGHT,
         "total_click_count": sum(1 for o in operations if o["type"] == "click"),
         "total_swipe_count": sum(1 for o in operations if o["type"] == "swipe"),
+        "random_click_trend": {day.isoformat(): trend[day] for day in sorted(trend)[-7:]},
         "total_runtime_seconds": round(sum(r["duration_seconds"] for r in run_payloads), 1),
         "tasks": sorted(task_names),
         "runs": run_payloads,
