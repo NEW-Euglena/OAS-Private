@@ -356,7 +356,9 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         deadline = time.monotonic() + 5
         while time.monotonic() < deadline:
             self.screenshot()
-            if self.appear(self.I_JADE_50):
+            if self.appear(self.I_UI_REWARD, threshold=0.6):
+                self.ui_reward_appear_click()
+            elif self.appear(self.I_JADE_50):
                 self.click(self.I_DE_FIND, interval=1)
             elif self.appear(self.I_LETTER_CLOSE):
                 self.appear_then_click(self.I_LETTER_CLOSE, interval=1)
@@ -449,24 +451,29 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         if not self._enter_lantern_event(target_click, lambda: self.appear(self.I_JADE_50), '宝箱'):
             return
         deadline = time.monotonic() + 5
+        submitted = reward_seen = False
         while time.monotonic() < deadline:
             self.screenshot()
-            if not self.appear(self.I_JADE_50):
+            # 奖励层也有蓝票和体力，付款后只等结果，不重复支付。
+            if self.appear(self.I_UI_REWARD, threshold=0.6):
+                reward_seen = True
+                self.ui_reward_appear_click()
+                continue
+            if submitted and not reward_seen:
+                continue
+            if reward_seen or not self.appear(self.I_JADE_50):
                 break
-            if not self.appear(self.I_MYSTERY_AMULET) and not (box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI)):
+            if self.appear(self.I_MYSTERY_AMULET):
+                item = '蓝票'
+            elif box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI):
+                item = '100 体力'
+            else:
                 if self.appear_then_click(self.I_DE_FIND, interval=2.5):
                     break
-            # 默认购买蓝票
-            if self.appear(self.I_MYSTERY_AMULET):
-                logger.info('[逢魔] 花费 50 勾玉购买蓝票')
-                self.click(self.I_JADE_50, interval=1)
                 continue
-            # 可选购买体力
-            if box_buy_config.box_buy_sushi and self.appear(self.I_SUSHI):
-                logger.info('[逢魔] 花费 50 勾玉购买 100 体力')
-                self.click(self.I_JADE_50, interval=1)
-                continue
-        # 跳过购买后必须确认弹窗已关闭, 残留弹窗会挡住后面的逢魔极/集结入口
+            if self.click(self.I_JADE_50, interval=1):
+                submitted = True
+                logger.info(f'[逢魔] 已点击 50 勾玉购买{item}，等待奖励')
         self._close_box_popup()
 
     def _close_box_popup(self, timeout=5):
@@ -474,11 +481,14 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
         timer = Timer(timeout).start()
         while 1:
             self.screenshot()
-            if not self.appear(self.I_JADE_50):
-                logger.info('[逢魔] 宝箱购买弹窗已关闭')
-                return
             if timer.reached():
                 logger.warning(f'[逢魔] 宝箱购买弹窗 {timeout} 秒仍未关闭')
+                return
+            if self.appear(self.I_UI_REWARD, threshold=0.6):
+                self.ui_reward_appear_click()
+                continue
+            if not self.appear(self.I_JADE_50):
+                logger.info('[逢魔] 宝箱购买弹窗已关闭')
                 return
             logger.info('[逢魔] 宝箱购买弹窗仍在，点击弹窗外侧关闭')
             self.click(self.I_DE_FIND, interval=1)

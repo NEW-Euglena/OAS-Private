@@ -131,6 +131,36 @@ class LanternTests(unittest.TestCase):
                 self.assertEqual(task.click.call_args_list[0], call(task.C_DE_2, interval=0))
                 self.assertEqual(sum(c.args[0] is task.I_JADE_50 for c in task.click.call_args_list), int(buy))
 
+    def test_box_does_not_repay_when_reward_overlaps_or_arrives_late(self):
+        task = self.task
+        price = [task.I_JADE_50, task.I_MYSTERY_AMULET]
+        for gap in (price, []):
+            with self.subTest(gap=bool(gap)):
+                task.click.reset_mock()
+                task.ui_reward_appear_click = Mock(return_value=True)
+                self.frames(price, price, gap, price + [task.I_UI_REWARD], price, [task.I_DE_LOCATION])
+                task._box(task.C_DE_1)
+                self.assertEqual(task.click.call_args_list.count(call(task.I_JADE_50, interval=1)), 1)
+                task.ui_reward_appear_click.assert_called_once()
+
+    def test_box_reward_already_visible_no_purchase(self):
+        task = self.task
+        task.ui_reward_appear_click = Mock(return_value=True)
+        self.frames([task.I_JADE_50], [task.I_UI_REWARD, task.I_JADE_50, task.I_MYSTERY_AMULET],
+                    [task.I_DE_LOCATION])
+        task._box(task.C_DE_1)
+        task.click.assert_called_once_with(task.C_DE_1, interval=0)
+        task.ui_reward_appear_click.assert_called_once()
+
+    def test_box_throttled_first_click_and_no_receipt(self):
+        t = self.task
+        price = [t.I_JADE_50, t.I_MYSTERY_AMULET]
+        self.frames(price, price, price, [])
+        t.click.side_effect = [True, False, True]
+        t._box(t.C_DE_1)
+        self.assertEqual(t.click.call_args_list.count(call(t.I_JADE_50, interval=1)), 2)
+        self.assertLess(self.now, 7)
+
     def test_fire_button_and_direct_battle(self):
         task = self.task
         for handler, fire in ((task._battle, task.I_DE_SMALL_FIRE), (task._realm, task.I_DE_REALM_FIRE)):
