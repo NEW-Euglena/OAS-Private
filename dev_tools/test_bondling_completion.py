@@ -151,7 +151,8 @@ class BondlingCompletionTests(unittest.TestCase):
         leader.in_catch_ui = Mock(return_value=True)
         leader.appear = Mock(return_value=False)
         leader.appear_then_click.side_effect = lambda rule, **kwargs: rule is leader.I_C_PLATE_LESS
-        with patch.object(leader.O_B_BALL_NUMBER, 'ocr', return_value=(1, 98, 99)), self.assertRaises(TaskEnd):
+        with patch.object(leader.O_B_BALL_NUMBER, 'ocr', return_value=(1, 98, 99)), \
+                patch.object(leader.O_B_LOW_NUMBER, 'ocr', return_value=(1, 9, 10)), self.assertRaises(TaskEnd):
             leader.switch_ball()
         self.assertTrue(self.member._bondling_peer_finished())
 

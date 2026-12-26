@@ -60,12 +60,22 @@ class ScriptTask(BaseExploration):
         self.exec_exp_page()
         self.post_process()
 
+    def close_chat_sidebar_first(self) -> bool:
+        """黄色返回键仍在时优先保留正常的探索页面。"""
+        if self.appear(self.I_UI_BACK_YELLOW) or not self.appear(self.I_CHAT_CLOSE_BUTTON):
+            return False
+        self.appear_then_click(self.I_CHAT_CLOSE_BUTTON, interval=1.5)
+        # 点击冷却中也不能继续点被遮挡的按钮。
+        return True
+
     def exec_exp_page(self):
         pages.page_battle_team_exit = self.navigator.resolve_page(pages.page_battle_team_exit)
         pages.page_battle_team_exit.connect(pages.page_exp_entrance, lambda task: task.click_ui_confirm(interval=0.8),
                                             key="page_battle_team_exit->page_exp_entrance")
         while True:
             self.screenshot()
+            if self.close_chat_sidebar_first():
+                continue
             current_page = self.get_current_page()
             if current_page is None:
                 # 聊天抽屉等浮层盖住左下角识别按钮时页面会识别失败, 先尝试关闭抽屉再继续

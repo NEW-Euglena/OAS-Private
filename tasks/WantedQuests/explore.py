@@ -1,9 +1,13 @@
+from datetime import timedelta
+from functools import cached_property
+
 from module.atom.gif import RuleGif
 from module.atom.image import RuleImage
 from module.logger import logger
 from tasks.Exploration import page as pages
 from tasks.Exploration.base import BaseExploration
-from tasks.Exploration.config import UpType, UserStatus
+from tasks.Exploration.config import AutoRotate, Exploration, UpType, UserStatus
+from tasks.WantedQuests.config import WantedRotate
 from tasks.Exploration.script_task import ScriptTask as ExplorationScriptTask
 from tasks.Exploration.version import HighLight
 from typing import Optional
@@ -17,6 +21,19 @@ class ExploreWantedBoss(Exception):
 class WQExplore(ExplorationScriptTask, HighLight):
     _explor_cnt: int = 0  # 探索次数
     _max_cnt: int = 0  # 探索最大次数
+
+    @cached_property
+    def _config(self) -> Exploration:
+        """悬赏只使用探索参数副本，避免改动原任务的轮换、锁队和上阵预设。"""
+        config = self.config.model.exploration.model_copy(deep=True)
+        limit = config.exploration_config.limit_time
+        self.limit_time = timedelta(hours=limit.hour, minutes=limit.minute, seconds=limit.second)
+        config.general_battle_config.lock_team_enable = True
+        config.general_battle_config.preset_enable = False
+        mode = self.get_config().wanted_auto_rotate
+        if mode != WantedRotate.INHERIT:
+            config.exploration_config.auto_rotate = AutoRotate.yes if mode == WantedRotate.ON else AutoRotate.no
+        return config
 
     def _default_detect_categories(self) -> set[str]:
         categories = super()._default_detect_categories()

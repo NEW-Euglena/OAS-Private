@@ -32,8 +32,6 @@ class BondlingNumberMax(Exception):
 class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, BondlingFairylandAssets, RichManAssets):
     """ 契灵 """
 
-    last_plate_count: int = None  # 上一次识别到的契灵盘子数量
-    plate_interval: int = None  # 契灵盘子数量间隔(一般为1)
     _bondling_peer = ''
 
     def _exit_matcher(self) -> ExitMatcher | None:
@@ -511,6 +509,37 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
                 logger.warning(f'[契灵之境] 五只契灵已满')
                 return True
 
+    def _has_capture_plates(self, mode: BondlingMode) -> bool:
+        """结契前按档位核对余量，识别失败的 0/0 不能当作已用完。"""
+        counter = {BondlingMode.MODE2: self.O_B_LOW_NUMBER,
+                   BondlingMode.MODE3: self.O_B_MEDIUM_NUMBER,
+                   BondlingMode.MODE4: self.O_B_HIGH_NUMBER}.get(mode)
+        if counter is None:
+            return False
+        zero_total = None
+        for attempt in range(3):
+            if attempt:
+                self.screenshot()
+            if self.appear(self.I_C_PLATE_LESS):
+                self.appear_then_click(self.I_C_PLATE_LESS, interval=1)
+                logger.info('[契灵之境] 百物式盘不足，停止结契')
+                return False
+            if attempt and not self.in_catch_ui():
+                logger.warning('[契灵之境] 复核时已离开结契界面，跳过挑战')
+                return False
+            current, remaining, total = counter.ocr(self.device.image)
+            if total <= 0 or remaining < 0 or current < 0 or current + remaining != total:
+                continue
+            if current > 0:
+                logger.info(f'[契灵之境] {mode.value}余量 {current}/{total}')
+                return True
+            if zero_total == total:
+                logger.info('[契灵之境] 两次确认百物式盘不足，停止结契')
+                return False
+            zero_total = total
+        logger.warning('[契灵之境] 无法确认百物式盘余量，停止本轮结契')
+        return False
+
     def run_catch(self, bondling_config: BondlingConfig, battle_config: GeneralBattleConfig):
         """
         执行捕捉的(确保进入了结契界面)
@@ -555,6 +584,9 @@ class ScriptTask(GameUi, GeneralInvite, GeneralRoom, GeneralBattle, SwitchSoul, 
             # 检查是否到了限制时间
             if datetime.now() - self.start_time >= self.limit_time:
                 logger.warning(f'[契灵之境] 达到时间限制，退出')
+                return False
+
+            if not self._has_capture_plates(bondling_config.bondling_mode):
                 return False
 
             # 引用配置

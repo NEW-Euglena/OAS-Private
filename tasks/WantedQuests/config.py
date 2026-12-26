@@ -100,7 +100,16 @@ class CooperationSelectMaskDescription(str, Enum):
     Any = 'Any'
 
 
+class WantedRotate(str, Enum):
+    INHERIT = '沿用普通探索'
+    ON = '开启'
+    OFF = '关闭'
+
+
 class WantedQuestsConfig(BaseModel):
+    wanted_auto_rotate: WantedRotate = Field(
+        default=WantedRotate.INHERIT, title='悬赏探索自动候补',
+        description='仅影响悬赏的探索路线，开启后自动轮换并补充候补式神。沿用时读取普通探索的轮换设置。')
     before_end: Time = Field(default=Time(0, 0, 0), description='before_end_help')
     invite_friend_name: str = Field(default=str(""), description="invite_friend_name_help")
     cooperation_type: CooperationSelectMaskDescription = Field(default=CooperationSelectMaskDescription.Any,
