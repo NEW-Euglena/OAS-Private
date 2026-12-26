@@ -205,5 +205,32 @@
     "method": "Template matching",
     "threshold": 0.8,
     "description": "已禁选"
+  },
+  {
+    "itemName": "duel_normal_honor",
+    "imageName": "duel_duel_normal_honor.png",
+    "roiFront": "186,633,20,20",
+    "roiBack": "175,631,242,47",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "名仕界面普通荣誉"
+  },
+  {
+    "itemName": "duel_celeb_honor",
+    "imageName": "duel_duel_celeb_honor.png",
+    "roiFront": "297,633,20,20",
+    "roiBack": "172,632,249,26",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "名仕荣誉"
+  },
+  {
+    "itemName": "exit_waiting",
+    "imageName": "duel_exit_waiting.png",
+    "roiFront": "569,587,139,57",
+    "roiBack": "564,582,149,67",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "取消匹配"
   }
 ]

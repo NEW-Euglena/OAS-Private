@@ -34,5 +34,11 @@
     "roiFront": "397,23,52,47",
     "roiBack": "397,23,52,47",
     "description": "点击第1手式神位置"
+  },
+  {
+    "itemName": "select_ban",
+    "roiFront": "747,258,123,121",
+    "roiBack": "747,258,123,121",
+    "description": "选择练习禁选模式"
   }
 ]

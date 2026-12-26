@@ -79,5 +79,23 @@
     "method": "Default",
     "keyword": "",
     "description": "式神名称1"
+  },
+  {
+    "itemName": "d_celeb_honor",
+    "roiFront": "173,633,227,20",
+    "roiBack": "173,633,227,20",
+    "mode": "DigitCounter",
+    "method": "Default",
+    "keyword": "",
+    "description": "名仕界面荣誉数量"
+  },
+  {
+    "itemName": "d_celeb",
+    "roiFront": "503,442,250,54",
+    "roiBack": "503,442,250,54",
+    "mode": "Single",
+    "method": "Default",
+    "keyword": "",
+    "description": "名仕段位与星数"
   }
 ]

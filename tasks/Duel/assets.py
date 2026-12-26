@@ -23,6 +23,8 @@ class DuelAssets:
 	C_DUEL_CLICK_2 = RuleClick(roi_front=(324,23,52,47), roi_back=(324,23,52,47), name="duel_click_2")
 	# 点击第1手式神位置
 	C_DUEL_CLICK_1 = RuleClick(roi_front=(397,23,52,47), roi_back=(397,23,52,47), name="duel_click_1")
+	# 选择练习禁选模式
+	C_SELECT_BAN = RuleClick(roi_front=(747,258,123,121), roi_back=(747,258,123,121), name="select_ban")
 
 
 	# Image Rule Assets
@@ -72,6 +74,12 @@ class DuelAssets:
 	I_D_WIN_SHARE = RuleImage(roi_front=(1123,608,82,73), roi_back=(1123,608,82,73), threshold=0.8, method="Template matching", file="./tasks/Duel/duel/d_win_share.png")
 	# 小白弹窗 
 	I_WHITE_DOG = RuleImage(roi_front=(388,327,70,62), roi_back=(308,254,215,249), threshold=0.8, method="Template matching", file="./tasks/Duel/duel/duel_white_dog.png")
+	# 名仕界面普通荣誉
+	I_DUEL_NORMAL_HONOR = RuleImage(roi_front=(186,633,20,20), roi_back=(175,631,242,47), threshold=0.8, method="Template matching", file="./tasks/Duel/duel/duel_duel_normal_honor.png")
+	# 名仕荣誉
+	I_DUEL_CELEB_HONOR = RuleImage(roi_front=(297,633,20,20), roi_back=(172,632,249,26), threshold=0.8, method="Template matching", file="./tasks/Duel/duel/duel_duel_celeb_honor.png")
+	# 取消匹配
+	I_EXIT_WAITING = RuleImage(roi_front=(569,587,139,57), roi_back=(564,582,149,67), threshold=0.8, method="Template matching", file="./tasks/Duel/duel/duel_exit_waiting.png")
 
 
 	# Ocr Rule Assets
@@ -93,5 +101,7 @@ class DuelAssets:
 	O_D_NAME_2 = RuleOcr(roi=(292,97,112,25), area=(292,97,112,25), mode="Single", method="Default", keyword="", name="d_name_2")
 	# 式神名称1
 	O_D_NAME_1 = RuleOcr(roi=(364,97,112,25), area=(364,97,112,25), mode="Single", method="Default", keyword="", name="d_name_1")
-
-
+	# 名仕界面荣誉数量
+	O_D_CELEB_HONOR = RuleOcr(roi=(173,633,227,20), area=(173,633,227,20), mode="DigitCounter", method="Default", keyword="", name="d_celeb_honor")
+	# 名仕段位与星数
+	O_D_CELEB = RuleOcr(roi=(503,442,250,54), area=(503,442,250,54), mode="Single", method="Default", keyword="", name="d_celeb")

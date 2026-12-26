@@ -34,6 +34,10 @@ class DuelConfig(ConfigBase):
     switch_all_soul: bool = Field(default=False, description='switch_all_soul_help')
     # 限制时间
     limit_time: Time = Field(default=Time(minute=30), description='limit_time_help')
+    matchmaking_timeout_seconds: int = Field(
+        default=60, ge=10, le=300, title='单次匹配时限（秒）',
+        description='等待 10 至 300 秒后复核取消按钮，确认已回到大厅才重新匹配。'
+    )
     # 目标分数
     target_score: int = Field(default=2000, description='target_score_help')
     # 达到目标分数后，下次运行安排到下周指定时刻
@@ -53,6 +57,12 @@ class DuelConfig(ConfigBase):
 class DuelCelebConfig(ConfigBase):
     # 是否开启名仕战斗
     celeb_battle: bool = Field(default=False, description='是否开启名仕战斗')
+    practice_test: bool = Field(
+        default=False, title='仅练习禁选模式', description='允许在斗技时段外练习。找不到练习入口就结束，绝不进入正式匹配。'
+    )
+    celeb_star: int = Field(
+        default=0, ge=0, title='名仕星数目标', description='名仕阶段按星数停止。填 0 沿用原有分数目标，正数优先于目标分数。'
+    )
     ban_name: str = Field(
         default='', title='名仕禁选核对',
         description='留空跳过。单个名称默认第五手，也可填“位置,名称”或按一至五手顺序填写五个名称，逗号分隔。'

@@ -1,7 +1,7 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
-from time import sleep
+from time import monotonic, sleep
 
 import random
 from datetime import time, datetime, timedelta
@@ -35,11 +35,11 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
     score_reached: bool = False  # 本次运行是否因达到目标分数而退出
 
     def run(self):
+        self.conf = self.config.duel
         current_time = datetime.now().time()
-        if not (time(12, 00) <= current_time < time(23, 00)):
+        if not self.conf.duel_celeb_config.practice_test and not (time(12, 00) <= current_time < time(23, 00)):
             self.set_next_run(task='Duel', success=True, finish=False)
             raise TaskEnd('Duel')
-        self.conf = self.config.duel
         self.score_reached = False
         limit_time = self.conf.duel_config.limit_time
         self.limit_time: timedelta = timedelta(hours=limit_time.hour, minutes=limit_time.minute,
@@ -53,10 +53,11 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
                 continue
             if not self.can_start_duel():
                 break
-            self.start_duel()
+            if not self.start_duel():
+                break
         logger.info('[斗技] 斗技结束')
         self.goto_page(page_main)
-        if self.score_reached and self.conf.duel_config.score_next_week:
+        if self.score_reached and self.conf.duel_config.score_next_week and not self.conf.duel_celeb_config.practice_test:
             self.set_next_run_score_next_week()
         else:
             self.set_next_run(task='Duel', success=True, finish=True)
@@ -90,17 +91,26 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
         if datetime.now() - self.start_time >= self.limit_time:
             logger.info('[斗技] 斗技已超过限定时间')
             return False
-        # 当前分数跟目标分数比较, 判断分数是否已经满足条件
-        if self.get_and_update_cur_score() >= self.conf.duel_config.target_score:
-            logger.info('[斗技] 斗技已达到目标分数')
+        settings = self.conf.duel_celeb_config
+        practice = self.appear(self.I_BATTLE_WITH_TRAIN) or self.appear(self.I_BATTLE_WITH_TRAIN2)
+        if practice != settings.practice_test:
+            logger.info('[斗技] 当前入口与练习模式设置不符，结束本次任务')
+            return False
+        score = self.get_and_update_cur_score()
+        if self.is_celeb and not settings.celeb_battle:
+            logger.info('[斗技] 已进入名仕，未开启名仕战斗')
             self.score_reached = True
             return False
-        # 若不开启名仕战斗, 则到达名士直接退出
-        if not self.conf.duel_celeb_config.celeb_battle and self.is_celeb:
-            logger.info('当前已是名仕')
-            return False
-        # 练习
-        if self.appear(self.I_BATTLE_WITH_TRAIN) or self.appear(self.I_BATTLE_WITH_TRAIN2):
+        if self.is_celeb and settings.celeb_star:
+            if self.current_celeb_star is None:
+                logger.warning('[斗技] 未能识别名仕星数，暂停挑战')
+                return False
+            self.score_reached = self.current_celeb_star >= settings.celeb_star
+            logger.info(f'[斗技] 名仕星数 {self.current_celeb_star}/{settings.celeb_star}')
+        else:
+            self.score_reached = score >= self.conf.duel_config.target_score
+        if self.score_reached:
+            logger.info('[斗技] 已达到目标')
             return False
         # 荣誉满了，退出
         if self.conf.duel_config.honor_full_exit and self.check_honor():
@@ -111,8 +121,9 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
     def start_duel(self):
         """进行一次斗技"""
         logger.hr('[斗技] 斗技战斗', 2)
+        if not self.enter_battle():
+            return False
         self.current_count += 1
-        self.enter_battle()
         self.battle_prepare()
         battle_ret = self.wait_battle()
         if battle_ret:
@@ -126,32 +137,83 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
         logger.info(f'战斗次数:{self.current_count} | 胜利:{self.battle_win_count} 失败:{self.battle_lose_count}')
         logger.info(f'战斗时间: {task_run_time_seconds} / {self.limit_time}')
         self.goto_page(page_duel)
+        return True
 
-    def enter_battle(self):
-        """点击开始战斗(一直到出现战斗准备界面)"""
-        logger.hr('斗技匹配中')
-        start_time = datetime.now()
-        armed = False
-        while not self.is_in_battle_prepare():
+    def _battle_entered(self) -> bool:
+        return (self.is_in_battle_prepare() or self.is_battle_end()
+                or self.is_in_real_battle(is_screenshot=False))
+
+    def _enter_practice(self) -> bool:
+        self.screenshot()
+        if not (self.appear_then_click(self.I_BATTLE_WITH_TRAIN, interval=1.2)
+                or self.appear_then_click(self.I_BATTLE_WITH_TRAIN2, interval=1.2)):
+            logger.info('[斗技] 练习入口已消失，取消练习')
+            return False
+        sleep(2)
+        self.screenshot()
+        if self._battle_entered():
+            return True
+        if self.duel_main() or self.appear(self.I_EXIT_WAITING):
+            logger.warning('[斗技] 未进入练习模式选择页')
+            return False
+        self.click(self.C_SELECT_BAN, interval=1.2)
+        self.is_celeb = True
+        return True
+
+    def enter_battle(self) -> bool:
+        """只有在新画面仍为等待页时才取消，取消后重新确认所在页面。"""
+        logger.hr('[斗技] 斗技匹配中')
+        practice = self.conf.duel_celeb_config.practice_test
+        if practice and not self._enter_practice():
+            return False
+        timeout = self.conf.duel_config.matchmaking_timeout_seconds
+        started = monotonic()
+        waiting = None
+        while True:
             self.screenshot()
-            # 匹配秒进、战斗秒结算时页面会直接停在胜利页：本循环不认识这些页面，
-            # 继续空转只会拖到卡住检测，交还 battle_prepare/wait_battle 处理
-            # （wait_battle 会点屏幕继续并结算胜负）
-            if self.is_battle_end() or self.is_in_real_battle(is_screenshot=False):
-                break
-            if datetime.now() - start_time > timedelta(seconds=300):
-                logger.error('斗技匹配超过 5 分钟，自动退出')
+            if self._battle_entered():
+                return True
+            now = monotonic()
+            if now - started > 300 and (waiting is None or now - waiting > timeout + 3):
                 raise GameStuckError('斗技匹配超时（>300 s）')
-            # 战斗按钮
-            clicked_battle = self.ui_click_until_disappear(self.I_D_BATTLE, interval=1.2)
-            clicked_battle2 = self.ui_click_until_disappear(self.I_D_BATTLE2, interval=1.2)
-            # 战斗带保护的按钮
-            clicked_protect = self.ui_click_until_disappear(self.I_D_BATTLE_PROTECT, interval=1.2)
-            if (clicked_battle or clicked_battle2 or clicked_protect) and not armed:
-                # 点过战斗按钮后进入匹配动画，期间可能长时间无点击，
-                # 挂上准备页的 300 秒长窗口，避免 60 秒默认窗口误报卡死
-                self.reset_device('PREPARE_BEFORE_BATTLE')
-                armed = True
+            if self.appear(self.I_EXIT_WAITING):
+                if waiting is None:
+                    waiting = now
+                    self.reset_device('PREPARE_BEFORE_BATTLE')
+                if now - waiting < timeout:
+                    sleep(0.5)
+                    continue
+                self.screenshot()
+                if self._battle_entered():
+                    return True
+                if not self.appear(self.I_EXIT_WAITING):
+                    waiting = None
+                    continue
+                self.appear_then_click(self.I_EXIT_WAITING, interval=0)
+                sleep(0.5)
+                self.screenshot()
+                if self._battle_entered():
+                    return True
+                if not self.appear(self.I_EXIT_WAITING):
+                    waiting = None
+                    logger.info('[斗技] 已离开匹配等待页，重新确认入口')
+                continue
+            waiting = None
+            if practice:
+                # 即使练习期间回到了正式大厅也不能按正式战斗按钮。
+                if self.duel_main():
+                    return False
+                sleep(0.5)
+                continue
+            if datetime.now() - self.start_time >= self.limit_time and self.duel_main():
+                return False
+            if self.appear(self.I_BATTLE_WITH_TRAIN) or self.appear(self.I_BATTLE_WITH_TRAIN2):
+                return False
+            for button in (self.I_D_BATTLE, self.I_D_BATTLE2, self.I_D_BATTLE_PROTECT):
+                if self.appear(button):
+                    if self.ui_click_until_disappear(button, interval=1.2):
+                        self.reset_device('PREPARE_BEFORE_BATTLE')
+                    break
 
     @staticmethod
     def _ban_slots(value: str) -> list[tuple[int, str]]:
@@ -333,6 +395,8 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
 
     def check_honor(self) -> bool:
         """检查荣誉是否满了"""
+        if self.is_celeb:
+            return self._both_honors_full()
         if not self.appear(self.I_DUEL_HONOR):
             return False
         roi_x = self.I_DUEL_HONOR.roi_front[0] + self.I_DUEL_HONOR.roi_front[2]
@@ -341,7 +405,27 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
         roi_h = self.I_DUEL_HONOR.roi_front[3]
         self.O_D_HONOR.roi = [roi_x, roi_y, roi_w, roi_h]
         current, remain, total = self.O_D_HONOR.ocr(self.device.image)
-        return current == total and remain == 0
+        return total > 0 and current == total and remain == 0
+
+    def _both_honors_full(self) -> bool:
+        normal, celeb = self.I_DUEL_NORMAL_HONOR, self.I_DUEL_CELEB_HONOR
+        if not self.appear(normal) or not self.appear(celeb):
+            return False
+        counter = self.O_D_CELEB_HONOR
+        original = list(counter.roi)
+        x, y, width, height = original
+        try:
+            for icon, right in ((normal, celeb.roi_front[0]), (celeb, x + width)):
+                left = max(x, icon.roi_front[0] + icon.roi_front[2])
+                if left >= right or right > x + width:
+                    return False
+                counter.roi = [left, y, right - left, height]
+                current, remain, total = counter.ocr(self.device.image)
+                if total <= 0 or current != total or remain != 0:
+                    return False
+            return True
+        finally:
+            counter.roi = original
 
     def get_and_update_cur_score(self, skip_screenshot: bool = True) -> int:
         """
@@ -352,8 +436,14 @@ class ScriptTask(GameUi, GeneralBattle, SwitchSoul, DuelAssets, SwitchOnmyoji):
         self.maybe_screenshot(skip_screenshot)
         score = self.current_score
         self.is_celeb = False
-        if self.appear(self.I_D_CELEB_STAR) or self.appear(self.I_D_CELEB_HONOR):
+        self.current_celeb_star = None
+        text = (self.O_D_CELEB.ocr(self.device.image) or '') if self.conf.duel_celeb_config.celeb_star else ''
+        title = '名士' in text or '名仕' in text
+        if title or self.appear(self.I_D_CELEB_STAR) or self.appear(self.I_D_CELEB_HONOR):
             self.is_celeb = True
+            stars = ''.join(char for char in text if char.isdecimal())
+            if title and stars:
+                self.current_celeb_star = int(stars)
             if self.battle_win_count - self.pre_battle_win_cnt == 1:
                 self.pre_battle_win_cnt = self.battle_win_count
                 score += 100
