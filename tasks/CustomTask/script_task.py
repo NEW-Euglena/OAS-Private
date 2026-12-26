@@ -1,7 +1,10 @@
+import json
+from hashlib import sha256
 from importlib import import_module
+from pathlib import Path
 
 from module.config.config_model import ConfigModel
-from module.config.utils import convert_to_underscore
+from module.config.utils import convert_to_underscore, read_file, write_file
 from module.exception import TaskEnd
 from module.logger import logger
 from tasks.Component.SwitchAccount.switch_account import SwitchAccount
@@ -9,6 +12,26 @@ from tasks.CustomTask.config import TASK_TYPES
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_main
 from tasks.MetaDemon.config import MetaDemonMode
+
+
+PROGRESS_DIR = Path('config/tmp_custom_task')
+
+
+def resume_index(path, signature, count):
+    """只接受与当前任务链完全一致的未完成进度。"""
+    if not path.exists():
+        return 0
+    try:
+        saved = read_file(str(path))
+    except ValueError:
+        saved = None
+    if isinstance(saved, dict) and saved.get('signature') == signature:
+        index = saved.get('next_index')
+        if type(index) is int and 0 < index < count:
+            return index
+    logger.info('自定义任务链已变更或断点无效，从头开始')
+    path.unlink(missing_ok=True)
+    return 0
 
 
 class CustomTaskSwitchAccount(SwitchAccount):
@@ -74,6 +97,11 @@ class ScriptTask(GameUi):
 
     def run(self):
         entries = [entry.model_copy(deep=True) for entry in self.config.model.custom_task.entries]
+        # 仅保存条目顺序和参数的摘要，不写入账号、区服等配置内容。
+        path = PROGRESS_DIR / f'{Path(self.config.config_name).name}.json'
+        data = [entry.model_dump(mode='json') for entry in entries]
+        signature = sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
+        start = resume_index(path, signature, len(entries))
         success = bool(entries)
         if not entries:
             logger.info('自定义任务列表为空')
@@ -83,7 +111,17 @@ class ScriptTask(GameUi):
                 logger.warning(f'自定义任务第 {index} 项：{error}')
                 self.set_next_run('CustomTask', success=False, finish=True)
                 raise TaskEnd
-        for index, entry in enumerate(entries, 1):
+        pending = list(range(start, len(entries)))
+        if start:
+            logger.info(f'自定义任务从第 {start + 1} 项续跑')
+            if entries[start].type != 'AccountSwitch':
+                # 中断期间可能切过账号，只恢复最近一次明确指定的账号。
+                for previous in reversed(range(start)):
+                    if entries[previous].type == 'AccountSwitch':
+                        pending.insert(0, previous)
+                        break
+        for offset in pending:
+            index, entry = offset + 1, entries[offset]
             label = TASK_TYPES[entry.type][0]
             logger.hr(f'自定义任务 {index}/{len(entries)}：{label}', 2)
             self.device.stuck_record_clear()
@@ -92,6 +130,12 @@ class ScriptTask(GameUi):
                 logger.warning(f'自定义任务第 {index} 项（{label}）未完成，停止本轮')
                 success = False
                 break
+            if offset < start:
+                continue  # 恢复账号不改变断点
+            if index == len(entries):
+                path.unlink(missing_ok=True)
+            else:
+                write_file(str(path), {'signature': signature, 'next_index': index})
         self.set_next_run('CustomTask', success=success, finish=True)
         self.goto_page(page_main, skip_first_screenshot=False)
         raise TaskEnd
