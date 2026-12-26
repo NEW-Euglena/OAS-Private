@@ -2,6 +2,7 @@
 # @author runhey
 # github https://github.com/runhey
 import re
+from copy import copy
 from datetime import timedelta, time, datetime
 from time import sleep
 
@@ -682,43 +683,51 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
         @param name:
         @return:
         """
-        self.ui_click(btn, stop=self.I_WQ_INVITE_ENSURE, interval=2.5)
-
-        # 选人
-        self.O_WQ_INVITE_COLUMN_1.keyword = name
-        self.O_WQ_INVITE_COLUMN_2.keyword = name
-
-        find = False
-        for i in range(2):
-            self.wait_until_appear(self.I_WQ_INVITE_FRIEND_LIST_APPEAR, wait_time=4)
-            self.screenshot()
-            in_col_1 = self.ocr_appear_click(self.O_WQ_INVITE_COLUMN_1)
-            in_col_2 = self.ocr_appear_click(self.O_WQ_INVITE_COLUMN_2)
-            find = in_col_2 or in_col_1
-            if find:
-                self.wait_until_appear(self.I_WQ_INVITE_SELECTED, wait_time=2)
-                self.screenshot()
-                if self.appear(self.I_WQ_INVITE_SELECTED):
-                    logger.info("[悬赏] 找到好友并选中")
-                    break
-                # TODO OCR识别到文字 但是没有选中 尝试重新选择  (选择好友时,弹出协作邀请导致选择好友失败)
-            # 检测跨服好友按钮是否高亮
-            while 1:
-                self.screenshot()
-                if not self.appear_highlight(self.I_WQ_INVITE_DIFF_SVR_HIGHLIGHT):
-                    self.click(self.I_WQ_INVITE_DIFF_SVR)
-                    continue
-                break
-            # 等待好友列表加载
-            self.wait_until_appear(self.I_WQ_INVITE_DIFF_SVR_HIGHLIGHT, wait_time=4)
-        # 没有找到需要邀请的人,点击取消 返回悬赏封印界面
-        if not find:
-            self.screenshot()
-            self.ui_click_until_disappear(self.I_WQ_INVITE_CANCEL, interval=1.5)
+        names = [''.join(n.split()) for n in re.split(r'[,，;；\n]+', name or '') if n.strip()]
+        if not names or not self.ui_click_until_appear_or_timeout(btn, self.I_WQ_INVITE_ENSURE, interval=2.5):
             return False
-        #
-        self.ui_click_until_disappear(self.I_WQ_INVITE_ENSURE, interval=1)
-        return True
+
+        for tab in range(2):
+            if not self.wait_until_appear(self.I_WQ_INVITE_FRIEND_LIST_APPEAR, wait_time=4):
+                break
+            # 每行上方是姓名，下方是区服。两个分栏一起检查，避免同名误点。
+            matches = {}
+            for column in (self.O_WQ_INVITE_COLUMN_1, self.O_WQ_INVITE_COLUMN_2):
+                for result in column.detect_and_ocr(self.device.image, logDisplay=False):
+                    text = ''.join(result.ocr_text.split())
+                    y = sum(point[1] for point in result.box) / len(result.box)
+                    if text in names and 0 <= y < 340 and 3 <= y % 96 <= 42:
+                        matches.setdefault(text, {})[column.roi[0], int(y // 96)] = column
+            cards = next((matches[n] for n in names if n in matches), {})
+            if len(cards) > 1:
+                break
+            if cards:
+                (x, row), column = next(iter(cards.items()))
+                target = copy(column)
+                target.area = (x + 18, 202 + 96 * row, 110, 19)
+                if not self.click(target) or not self.wait_until_appear(self.I_WQ_INVITE_SELECTED, wait_time=2):
+                    break
+                cx, cy = self.I_WQ_INVITE_SELECTED.front_center()
+                if (cx < 520) != (x < 520) or not 180 + 96 * row <= cy < 276 + 96 * row:
+                    break
+                # 只在选中标记与目标同行同列时确认一次。
+                if self.appear_then_click(self.I_WQ_INVITE_ENSURE):
+                    self.wait_until_disappear(self.I_WQ_INVITE_ENSURE, timeout=5)
+                    if not self.appear(self.I_WQ_INVITE_ENSURE):
+                        return True
+                break
+            if tab or self.appear_highlight(self.I_WQ_INVITE_DIFF_SVR_HIGHLIGHT):
+                break
+            for _ in range(3):
+                self.click(self.I_WQ_INVITE_DIFF_SVR, interval=1)
+                sleep(0.5)
+                self.screenshot()
+                if self.appear_highlight(self.I_WQ_INVITE_DIFF_SVR_HIGHLIGHT):
+                    break
+            else:
+                break
+        self.ui_click_until_disappear(self.I_WQ_INVITE_CANCEL, interval=1.5, timeout=5)
+        return False
 
     def get_cooperation_info(self) -> List:
         """

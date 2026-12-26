@@ -31,6 +31,58 @@ class WantedRecognitionTests(unittest.TestCase):
         self.ocr.return_value = list(rows)
         return self.task.find_wq(None, allow_edge_fallback=edge)
 
+    def test_invite_requires_one_matching_name_and_its_selection(self):
+        t = self.task
+        t.ui_click_until_appear_or_timeout = Mock(return_value=True)
+        t.wait_until_disappear = Mock()
+        t.appear_then_click.return_value = True
+        t.appear_highlight = Mock(return_value=True)
+        t.ui_click_until_disappear = Mock(return_value=True)
+        for left, right, marker, success in (
+            ([row('甲', 10)], [], None, False),
+            ([row('甲', 10)], [], (680, 200), False),
+            ([row('甲', 10)], [], (390, 295), False),
+            ([row('甲', 55)], [], (390, 200), False),
+            ([row('甲', 10)], [row('甲', 10)], (390, 200), False),
+            ([row('甲', 10)], [], (390, 200), True),
+            ([], [row('乙', 106)], (680, 295), True),
+        ):
+            with self.subTest(left=left, right=right, marker=marker):
+                t.click.reset_mock()
+                t.click.return_value = True
+                t.ui_click_until_disappear.reset_mock()
+                t.wait_until_appear = Mock(side_effect=lambda rule, **kw: rule is not t.I_WQ_INVITE_SELECTED or bool(marker))
+                t.appear_then_click.reset_mock()
+                with patch.object(t.O_WQ_INVITE_COLUMN_1, 'detect_and_ocr', return_value=left), \
+                     patch.object(t.O_WQ_INVITE_COLUMN_2, 'detect_and_ocr', return_value=right), \
+                     patch.object(t.I_WQ_INVITE_SELECTED, 'front_center', return_value=marker):
+                    self.assertEqual(t.cooperation_invite(t.I_WQ_INVITE_1, '甲,乙'), success)
+                if success:
+                    t.appear_then_click.assert_called_once_with(t.I_WQ_INVITE_ENSURE)
+                    t.ui_click_until_disappear.assert_not_called()
+                else:
+                    t.appear_then_click.assert_not_called()
+                    self.assertIs(t.ui_click_until_disappear.call_args.args[0], t.I_WQ_INVITE_CANCEL)
+                self.assertLessEqual(t.click.call_count, 1)
+
+    def test_invite_cross_server_does_not_report_stuck_confirmation_as_success(self):
+        t = self.task
+        t.ui_click_until_appear_or_timeout = Mock(return_value=True)
+        t.ui_click_until_disappear = Mock(return_value=True)
+        t.appear_highlight = Mock(side_effect=[False, True])
+        t.wait_until_appear = Mock(return_value=True)
+        t.wait_until_disappear = Mock()
+        t.appear.return_value = True
+        t.click.return_value = t.appear_then_click.return_value = True
+        with patch.object(t.O_WQ_INVITE_COLUMN_1, 'detect_and_ocr', side_effect=[[], [row('甲', 10)]]), \
+             patch.object(t.O_WQ_INVITE_COLUMN_2, 'detect_and_ocr', return_value=[]), \
+             patch.object(t.I_WQ_INVITE_SELECTED, 'front_center', return_value=(390, 200)), \
+             patch.object(wanted, 'sleep'):
+            self.assertFalse(t.cooperation_invite(t.I_WQ_INVITE_1, '甲'))
+        self.assertIs(t.click.call_args_list[0].args[0], t.I_WQ_INVITE_DIFF_SVR)
+        t.appear_then_click.assert_called_once_with(t.I_WQ_INVITE_ENSURE)
+        self.assertIs(t.ui_click_until_disappear.call_args.args[0], t.I_WQ_INVITE_CANCEL)
+
     def test_priority_coordinates_and_slash_variants(self):
         result = self.locate(row('2714', 135), row('封印', 163), row(' 1 ／ 12 ', 16), row('悬赏', 43))
         self.assertEqual(result, (1, 1, 12, [14, 130, 38, 14]))
