@@ -35,7 +35,7 @@ from module.logger import logger
 from module.exception import *
 from module.server.i18n import I18n
 from module.image.rpc import ensure_image_server_ready, set_image_low_spec_mode
-from module.ocr.rpc import ensure_ocr_server_ready, set_ocr_low_spec_mode, get_ocr_client
+from module.ocr.rpc import ensure_ocr_server_ready, set_ocr_low_spec_mode, get_ocr_client, configure_ocr_debug
 from module.script import ScriptRuntimeController, ScriptRuntimeDecision
 from tasks.Restart.server_update import delay_pending_tasks_for_server_update, is_server_update_window
 from module.server.log_service import build_error_log_dir_name
@@ -84,6 +84,7 @@ class Script:
         self.low_spec_mode = bool(self.config.script.device.low_spec_mode)
         set_image_low_spec_mode(self.low_spec_mode)
         set_ocr_low_spec_mode(self.low_spec_mode)
+        configure_ocr_debug(self.config_name, self.config.model.global_game.ocr_debug)
         if self.low_spec_mode:
             logger.info('[脚本] 低配模式已启用: 帧缓存=10秒, OCR超时=30秒, OCR结果缓存=2秒')
         self.resource_precache_enable = bool(
@@ -726,6 +727,7 @@ class Script:
                 self.ensure_cooperation_runtime()
                 # Get task
                 self.config.reload()
+                configure_ocr_debug(self.config_name, self.config.model.global_game.ocr_debug)
                 self.config.update_scheduler()
                 if not self.config.pending_task and not self.config.waiting_task:
                     logger.info('[脚本] 没有已启用的任务，调度器正常结束')

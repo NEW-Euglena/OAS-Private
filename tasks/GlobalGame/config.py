@@ -34,8 +34,18 @@ class BattleTakeover(BaseModel):
     on_takeover: BattleTaskOverEnum = Field(default=BattleTaskOverEnum.FINISH, description='on_takeover_help')
 
 
+class OcrDebug(BaseModel):
+    save_ocr_log: bool = Field(default=False, title='保存 OCR 调试记录',
+                               description='仅在排查误识别时开启。将送入 OCR 的图像和识别结果保存到本地 log/ocr 下，可能包含游戏内个人信息。')
+    ocr_log_max_mb: int = Field(default=100, ge=1, le=4096, title='每实例容量上限（MiB）',
+                                description='超出时删除最旧的调试图像及对应记录，单条超过上限则跳过。')
+    ocr_log_days: int = Field(default=7, ge=1, le=90, title='保留天数',
+                              description='脚本启动和运行期间自动清理本实例的过期 OCR 记录，按天数和容量先到的限制执行。')
+
+
 class GlobalGame(BaseModel):
     emergency: Emergency = Field(default_factory=Emergency)
     costume_config: CostumeConfig = Field(default_factory=CostumeConfig)
     battle: BattleTakeover = Field(default_factory=BattleTakeover)
     team_flow: TeamFlow = Field(default_factory=TeamFlow)
+    ocr_debug: OcrDebug = Field(default_factory=OcrDebug)

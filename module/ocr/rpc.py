@@ -21,6 +21,7 @@ import zerorpc
 from module.exception import ScriptError
 from module.logger import logger
 from module.ocr.ppocr import TextSystem
+from module.ocr.debug_log import OcrDebugLog
 
 # OCR 服务始终通过全新解释器启动，避免继承父进程中已初始化的 RPC 运行时状态。
 _OCR_SERVER_CONTEXT = multiprocessing.get_context("spawn")
@@ -28,6 +29,27 @@ _OCR_SERVER_PROCESS: Optional[multiprocessing.Process] = None
 _OCR_CLIENT_CACHE: dict[str, "ModelProxy"] = {}
 # 脚本进程级 OCR 低配模式：延长请求超时并启用短期结果缓存。
 _OCR_LOW_SPEC_MODE: bool = False
+_OCR_DEBUG_LOG: OcrDebugLog | None = None
+_OCR_DEBUG_SETTINGS = None
+
+
+def configure_ocr_debug(script: str, settings) -> None:
+    """在脚本进程按实例记录，避免共享 OCR 服务混写不同实例。"""
+    global _OCR_DEBUG_LOG, _OCR_DEBUG_SETTINGS
+    key = (script, settings.save_ocr_log, settings.ocr_log_max_mb, settings.ocr_log_days)
+    try:
+        if key != _OCR_DEBUG_SETTINGS:
+            _OCR_DEBUG_LOG = None
+            _OCR_DEBUG_SETTINGS = key
+            _OCR_DEBUG_LOG = OcrDebugLog(script, settings.ocr_log_max_mb, settings.ocr_log_days,
+                                         enabled=settings.save_ocr_log)
+            if settings.save_ocr_log:
+                logger.info(f'[OCR] 已开启本地调试记录，容量上限 {settings.ocr_log_max_mb} MiB，保留 {settings.ocr_log_days} 天')
+        elif _OCR_DEBUG_LOG is not None:
+            _OCR_DEBUG_LOG.prune()
+    except Exception as exc:
+        _OCR_DEBUG_LOG = None
+        logger.warning(f'[OCR] 调试目录不可用，本轮跳过记录：{exc}')
 
 
 def set_ocr_low_spec_mode(enabled: bool) -> None:
@@ -403,15 +425,55 @@ def run_ocr_server(host: str, port: int, settings: dict[str, Any] | None = None)
 class ModelProxy:
     def __init__(self, address: str) -> None:
         self.address = _normalize_address(address)
-        # 低配模式下 OCR 请求耗时更长，使用更大的超时并启用短期结果缓存。
-        timeout = 30.0 if _OCR_LOW_SPEC_MODE else 10.0
-        self.client = zerorpc.Client(timeout=timeout)
-        self._cache = _OcrResultCache() if _OCR_LOW_SPEC_MODE else None
+        self.low_spec = _OCR_LOW_SPEC_MODE
+        self._cache = _OcrResultCache() if self.low_spec else None
+        self._reconnect_lock = threading.Lock()
+        self.client = self._connect(probe=True)
+
+    def _connect(self, probe: bool):
+        client = zerorpc.Client(timeout=30.0 if self.low_spec else 10.0)
         try:
-            self.client.connect(self.address)
-            self.client.ping()
-        except Exception as e:
-            raise ScriptError(f"OCR server connection failed: {self.address}") from e
+            client.connect(self.address)
+            if probe:
+                client.ping()
+            return client
+        except Exception as exc:
+            client.close()
+            raise ScriptError(f"OCR server connection failed: {self.address}") from exc
+
+    def _recognize(self, method: str, image: np.ndarray, *parameters):
+        payload = pickle.dumps(image, protocol=4)
+        debug = _OCR_DEBUG_LOG
+        if debug is not None and not debug.enabled:
+            debug = None
+        cache = self._cache if debug is None else None
+        if cache is not None:
+            key = (method, hashlib.sha1(payload).hexdigest(), *parameters)
+            cached = cache.get(key)
+            if cached is not None:
+                return cached
+
+        client = self.client
+        try:
+            result = getattr(client, method)(payload, *parameters)
+        except zerorpc.TimeoutExpired:
+            if not self.low_spec:
+                raise
+            logger.warning('[OCR] 低配模式识别超时，重建连接并重试一次')
+            with self._reconnect_lock:
+                if self.client is client:
+                    self.client = self._connect(probe=False)
+                    try:
+                        client.close()
+                    except Exception as exc:
+                        logger.warning(f'[OCR] 旧连接关闭失败：{exc}')
+            result = getattr(self.client, method)(payload, *parameters)
+
+        if debug is not None:
+            debug.save(image, method, result)
+        if cache is not None:
+            cache.put(key, result)
+        return result
 
     def ping(self) -> bool:
         return bool(self.client.ping())
@@ -424,16 +486,7 @@ class ModelProxy:
         return self.client.get_server_info()
 
     def ocr_single_line(self, image: np.ndarray):
-        payload = pickle.dumps(image, protocol=4)
-        if self._cache is not None:
-            key = ('ocr_single_line', hashlib.sha1(payload).hexdigest())
-            cached = self._cache.get(key)
-            if cached is not None:
-                return cached
-            result = self.client.ocr_single_line(payload)
-            self._cache.put(key, result)
-            return result
-        return self.client.ocr_single_line(payload)
+        return self._recognize('ocr_single_line', image)
 
     def detect_and_ocr(
         self,
@@ -443,23 +496,7 @@ class ModelProxy:
         box_thresh: Optional[float] = None,
         vertical: bool = False,
     ):
-        payload = pickle.dumps(image, protocol=4)
-        if self._cache is not None:
-            key = (
-                'detect_and_ocr',
-                hashlib.sha1(payload).hexdigest(),
-                drop_score,
-                unclip_ratio,
-                box_thresh,
-                vertical,
-            )
-            cached = self._cache.get(key)
-            if cached is not None:
-                return cached
-            results = self.client.detect_and_ocr(payload, drop_score, unclip_ratio, box_thresh, vertical)
-            self._cache.put(key, results)
-        else:
-            results = self.client.detect_and_ocr(payload, drop_score, unclip_ratio, box_thresh, vertical)
+        results = self._recognize('detect_and_ocr', image, drop_score, unclip_ratio, box_thresh, vertical)
         from ppocronnx.predict_system import BoxedResult
         return [
             BoxedResult(np.array(item["box"]), None, item["ocr_text"], item["score"])
