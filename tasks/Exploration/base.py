@@ -440,18 +440,21 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
         self.fire_monster_type = 'normal'
         return self.I_NORMAL_BATTLE_BUTTON
 
-    def activate_realm_raid(self, con_scrolls, con, current_page: pages.Page | None) -> None:
-        # 判断是否开启突破票检测
-        if not con_scrolls.scrolls_enable or current_page is None or \
-                current_page not in (pages.page_exploration, pages.page_exp_entrance):
-            return
-        if current_page == pages.page_exp_entrance:
-            cu, res, total = self.O_REALM_RAID_NUMBER1.ocr(self.device.image)
-        else:
-            cu, res, total = self.O_REALM_RAID_NUMBER.ocr(self.device.image)
-        # 判断突破票数量
-        if cu < con_scrolls.scrolls_threshold:
-            return
+    def activate_realm_raid(self, con_scrolls, con, current_page: pages.Page | None) -> bool:
+        """复核突破票。复核时页面变化则返回 True，要求主循环重新识别。"""
+        if not con_scrolls.scrolls_enable or current_page not in (pages.page_exploration, pages.page_exp_entrance):
+            return False
+        counter = self.O_REALM_RAID_NUMBER1 if current_page == pages.page_exp_entrance else self.O_REALM_RAID_NUMBER
+        reading = counter.ocr(self.device.image)
+        current, _, total = reading
+        if not 0 < current <= total or current < con_scrolls.scrolls_threshold:
+            return False
+        self.screenshot()
+        if self.get_current_page() != current_page:
+            return True
+        if counter.ocr(self.device.image) != reading:
+            logger.info('[探索] 两次突破票读数不一致，跳过本次调度')
+            return False
         # 关闭加成
         if con.buff_gold_50_click or con.buff_gold_100_click or con.buff_exp_50_click or con.buff_exp_100_click:
             self.goto_page(pages.page_main)
@@ -482,7 +485,6 @@ class BaseExploration(GameUi, GeneralBattle, GeneralRoom, GeneralInvite, Replace
                 datetime.now() - self.wait_start_time >= self._config.invite_config.wait_time_v:
             logger.info('[探索] 队员等待超时，退出')
             return True
-        self.activate_realm_raid(self._config.scrolls, self._config.exploration_config, current_page)
         return False
 
     def fire(self, button) -> bool:

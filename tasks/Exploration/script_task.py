@@ -86,6 +86,8 @@ class ScriptTask(BaseExploration):
             if self.check_exit(current_page):
                 self.appear_then_click(self.I_UI_CANCEL, interval=0.8)  # 处理队长结束的邀请弹窗
                 break
+            if self.activate_realm_raid(self._config.scrolls, self._config.exploration_config, current_page):
+                continue
             handle = self.exp_page_handle_dict.get(current_page, None)
             if handle is None:
                 self.goto_page(pages.page_exploration)
