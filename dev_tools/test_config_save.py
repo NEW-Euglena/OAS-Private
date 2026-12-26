@@ -61,6 +61,23 @@ class ConfigSaveTests(unittest.TestCase):
         self.assertEqual(result.orochi.invite_config.cooperation_script, 'new')
         self.assertFalse(result.orochi.invite_config.default_invite)
 
+    def test_ocr_and_wanted_preset_validation_precedes_save(self):
+        from tasks.WantedQuests.config import WantedSoulSource
+        model = Config('fixture').model
+        self.assertTrue(model.script_set_arg('GlobalGame', 'ocr_debug', 'ocr_log_days', 2))
+        self.assertTrue(model.script_set_arg('GlobalGame', 'ocr_debug', 'ocr_log_max_mb', 17))
+        self.assertTrue(model.script_set_arg('WantedQuests', 'wanted_quests_config',
+                                             'wanted_soul_source', '按实际路线'))
+        for key, value in [('ocr_log_days', 0), ('ocr_log_days', 91),
+                           ('ocr_log_max_mb', 0), ('ocr_log_max_mb', 4097)]:
+            self.assertFalse(model.script_set_arg('GlobalGame', 'ocr_debug', key, value))
+        self.assertFalse(model.script_set_arg('WantedQuests', 'wanted_quests_config',
+                                              'wanted_soul_source', '无效来源'))
+        for current in (model, ConfigModel('fixture')):
+            self.assertEqual(current.global_game.ocr_debug.ocr_log_days, 2)
+            self.assertEqual(current.global_game.ocr_debug.ocr_log_max_mb, 17)
+            self.assertIs(current.wanted_quests.wanted_quests_config.wanted_soul_source, WantedSoulSource.ROUTE)
+
     def test_resetting_run_times_preserves_a_new_setting(self):
         worker = Config('fixture')
         worker.save()

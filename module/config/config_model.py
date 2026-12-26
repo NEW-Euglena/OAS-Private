@@ -554,8 +554,10 @@ class ConfigModel(ConfigBase):
 
         # 设置参数
         try:
-            if entry or getattr(task_object, 'settings_layout', None) or isinstance(value, list):
-                # 自定义条目与声明式布局任务统一验证后再保存，保持实际执行类型稳定
+            # 限额、保留期限和预设来源会直接影响清理或换装，写入前按字段定义校验。
+            validate_option = ((task == 'global_game' and group == 'ocr_debug') or
+                               (task, group, argument) == ('wanted_quests', 'wanted_quests_config', 'wanted_soul_source'))
+            if validate_option or entry or getattr(task_object, 'settings_layout', None) or isinstance(value, list):
                 candidate = group_object.model_dump()
                 candidate[argument] = value
                 validated = type(group_object).model_validate(candidate)
