@@ -4,7 +4,7 @@ from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleCon
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle, BattleContext, BattleAction
 from tasks.SixRealms.common import SixRealmsCommon
 import tasks.SixRealms.peacock_kingdom.page as pages
-from tasks.SixRealms.page import handle_sr_confirm_tip
+from tasks.SixRealms.page import handle_sr_confirm_tip, handle_sr_purchase_tip
 from typing import List, Optional
 
 
@@ -41,17 +41,21 @@ class BasePeacockKingdom(GeneralBattle, SixRealmsCommon):
     def before_run(self):
         self.coin_num = 0
         self.skill_roaring_thunder = 0
-        pages.page_battle = self.navigator.resolve_page(pages.page_battle)
-        pages.page_battle.recognizer = pages.any_of(self.I_BOSS_SKIP, pages.page_battle.recognizer)
-        pages.page_battle_result = self.navigator.resolve_page(pages.page_battle_result)
-        pages.page_battle_result.recognizer = pages.any_of(self.I_BOSS_BATTLE_AGAIN, self.I_BOSS_BATTLE_GIVEUP,
-                                                           self.I_PK_SELECT_0, self.I_PK_SELECT_3,
-                                                           self.I_PK_SKILL_REFRESH, self.I_UI_CONFIRM_SAMLL,
-                                                           pages.page_battle_result.recognizer)
-        pages.page_reward = self.navigator.resolve_page(pages.page_reward)
-        pages.page_reward.recognizer = pages.any_of(self.I_COIN, self.I_SR_DOUBLE_REWARD_USE, self.I_BOSS_GET_EXP,
-                                                    self.I_KP_BOSS_SHARE, self.I_BOSS_SHUTU, self.I_MS_SKILL_UNLOCK,
-                                                    pages.page_reward.recognizer)
+        # 只修改本任务的页面副本，连续多轮时不重复嵌套识别条件。
+        if self._custom_pages_registered:
+            return
+        battle = self.navigator.resolve_page(pages.page_battle)
+        battle.recognizer = pages.any_of(self.I_BOSS_SKIP, battle.recognizer)
+        result = self.navigator.resolve_page(pages.page_battle_result)
+        result.recognizer = pages.any_of(self.I_BOSS_BATTLE_AGAIN, self.I_BOSS_BATTLE_GIVEUP,
+                                         self.I_PK_SELECT_0, self.I_PK_SELECT_3,
+                                         self.I_PK_SKILL_REFRESH, self.I_UI_CONFIRM_SAMLL,
+                                         result.recognizer)
+        reward = self.navigator.resolve_page(pages.page_reward)
+        reward.recognizer = pages.any_of(self.I_COIN, self.I_SR_DOUBLE_REWARD_USE, self.I_BOSS_GET_EXP,
+                                         self.I_KP_BOSS_SHARE, self.I_BOSS_SHUTU, self.I_MS_SKILL_UNLOCK,
+                                         self.I_SR_CHECK_BUY_BOX, reward.recognizer)
+        self._custom_pages_registered = True
 
     def _handle_in_battle(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
         if self.appear(self.I_PK_BATTLE_THUNDER):
@@ -60,6 +64,8 @@ class BasePeacockKingdom(GeneralBattle, SixRealmsCommon):
 
     def _handle_result(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
         context.reward_no_battle_ts = None
+        if handle_sr_purchase_tip(self):
+            return BattleAction.CONTINUE
         # 打输了, 直接放弃
         if self.appear(self.I_BOSS_BATTLE_GIVEUP):
             context.is_win = False
@@ -89,13 +95,13 @@ class BasePeacockKingdom(GeneralBattle, SixRealmsCommon):
 
     def _handle_reward(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
         context.reward_no_battle_ts = None
+        if handle_sr_confirm_tip(self):
+            return BattleAction.CONTINUE
         if self.appear(self.I_BOSS_SHUTU):  # 极表示boss战赢了
             context.is_win = True
         if context.is_win and self.appear_then_click(self.I_SR_DOUBLE_REWARD_USE, interval=1.5):
             return BattleAction.CONTINUE
         if not context.is_win and self.appear_then_click(self.I_SR_DOUBLE_REWARD_CANCEL, interval=1.5):
-            return BattleAction.CONTINUE
-        if handle_sr_confirm_tip(self):  # 确认弹窗(如万相赐福购买提示)统一处理
             return BattleAction.CONTINUE
         if self.appear(self.I_COIN, interval=2):
             self.coin_num += self.get_coin_num(self.I_COIN)

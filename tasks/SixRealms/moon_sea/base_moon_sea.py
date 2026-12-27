@@ -1,7 +1,7 @@
 from module.logger import logger
 import re
 import tasks.SixRealms.moon_sea.page as pages
-from tasks.SixRealms.page import handle_sr_confirm_tip
+from tasks.SixRealms.page import handle_sr_confirm_tip, handle_sr_purchase_tip
 from tasks.Component.GeneralBattle.config_general_battle import GeneralBattleConfig
 from tasks.Component.GeneralBattle.general_battle import GeneralBattle, BattleContext, BattleAction
 from tasks.SixRealms.common import SixRealmsCommon
@@ -14,16 +14,20 @@ class BaseMoonSea(GeneralBattle, SixRealmsCommon):
     def before_run(self):
         self.coin_num = 0
         self.cnt_skill101 = 0
-        pages.page_battle = self.navigator.resolve_page(pages.page_battle)
-        pages.page_battle.recognizer = pages.any_of(self.I_BOSS_SKIP, pages.page_battle.recognizer)
-        pages.page_battle_result = self.navigator.resolve_page(pages.page_battle_result)
-        pages.page_battle_result.recognizer = pages.any_of(self.I_BOSS_BATTLE_AGAIN, self.I_BOSS_BATTLE_GIVEUP,
-                                                           self.I_SELECT_3, self.I_SKILL_REFRESH, self.I_UI_CONFIRM_SAMLL,
-                                                           pages.page_battle_result.recognizer)
-        pages.page_reward = self.navigator.resolve_page(pages.page_reward)
-        pages.page_reward.recognizer = pages.any_of(self.I_COIN, self.I_SR_DOUBLE_REWARD_USE, self.I_BOSS_GET_EXP,
-                                                    self.I_BOSS_SHARE, self.I_BOSS_SHUTU, self.I_MS_SKILL_UNLOCK,
-                                                    pages.page_reward.recognizer)
+        # 只修改本任务的页面副本，连续多轮时不重复嵌套识别条件。
+        if self._custom_pages_registered:
+            return
+        battle = self.navigator.resolve_page(pages.page_battle)
+        battle.recognizer = pages.any_of(self.I_BOSS_SKIP, battle.recognizer)
+        result = self.navigator.resolve_page(pages.page_battle_result)
+        result.recognizer = pages.any_of(self.I_BOSS_BATTLE_AGAIN, self.I_BOSS_BATTLE_GIVEUP,
+                                         self.I_SELECT_3, self.I_SKILL_REFRESH, self.I_UI_CONFIRM_SAMLL,
+                                         result.recognizer)
+        reward = self.navigator.resolve_page(pages.page_reward)
+        reward.recognizer = pages.any_of(self.I_COIN, self.I_SR_DOUBLE_REWARD_USE, self.I_BOSS_GET_EXP,
+                                         self.I_BOSS_SHARE, self.I_BOSS_SHUTU, self.I_MS_SKILL_UNLOCK,
+                                         self.I_MS_BOSS_REWARD_TITLE, self.I_SR_CHECK_BUY_BOX, reward.recognizer)
+        self._custom_pages_registered = True
 
     def _handle_in_battle(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
         if self.appear_then_click(self.I_BOSS_SKIP, interval=0.8):
@@ -45,6 +49,8 @@ class BaseMoonSea(GeneralBattle, SixRealmsCommon):
 
     def _handle_result(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
         context.reward_no_battle_ts = None
+        if handle_sr_purchase_tip(self):
+            return BattleAction.CONTINUE
         # 首领奖励大弹层标题与通用获得奖励不同, 识别到就点下方空白推进
         if self.appear_then_click(self.I_MS_BOSS_REWARD_TITLE,
                                   action=self.C_MS_REWARD_DISMISS, interval=1.2):
@@ -62,7 +68,10 @@ class BaseMoonSea(GeneralBattle, SixRealmsCommon):
         if self.appear(self.I_UI_CONFIRM_SAMLL):
             self.click(self.I_UI_CONFIRM_SAMLL, interval=0.8)
             return BattleAction.CONTINUE
-        # 选择一个技能
+        return self._select_battle_skill(context)
+
+    def _select_battle_skill(self, context: BattleContext) -> BattleAction:
+        """月之海优先柔风，净佛刹使用独立的选择规则。"""
         if self.appear(self.I_SELECT_3, interval=1.5) and self.appear(self.I_SKILL_REFRESH):
             context.is_win = True
             self.coin_num = self.get_coin_num(self.O_COIN_NUM)
@@ -81,6 +90,8 @@ class BaseMoonSea(GeneralBattle, SixRealmsCommon):
 
     def _handle_reward(self, context: BattleContext, config: GeneralBattleConfig) -> BattleAction:
         context.reward_no_battle_ts = None
+        if handle_sr_confirm_tip(self):
+            return BattleAction.CONTINUE
         # 首领奖励大弹层标题与通用获得奖励不同, 识别到就点下方空白推进
         if self.appear_then_click(self.I_MS_BOSS_REWARD_TITLE,
                                   action=self.C_MS_REWARD_DISMISS, interval=1.2):
@@ -91,8 +102,6 @@ class BaseMoonSea(GeneralBattle, SixRealmsCommon):
         if context.is_win and self.appear_then_click(self.I_SR_DOUBLE_REWARD_USE, interval=1.5):
             return BattleAction.CONTINUE
         if not context.is_win and self.appear_then_click(self.I_SR_DOUBLE_REWARD_CANCEL, interval=1.5):
-            return BattleAction.CONTINUE
-        if handle_sr_confirm_tip(self):  # 确认弹窗(如万相赐福购买提示)统一处理
             return BattleAction.CONTINUE
         if self.appear(self.I_COIN, interval=2):
             self.coin_num += self.get_coin_num(self.I_COIN)

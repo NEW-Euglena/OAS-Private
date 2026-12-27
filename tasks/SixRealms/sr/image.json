@@ -160,5 +160,24 @@
     "method": "Template matching",
     "threshold": 0.8,
     "description": "确认弹窗确认按钮"
+  },
+  {
+    "itemName": "sr_not_tip_alt",
+    "imageName": "sr_sr_not_tip_alt.png",
+    "roiFront": "546,346,30,32",
+    "roiBack": "405,230,467,255",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "profile": "High",
+    "description": "赐福购买提示的新版不再提醒框"
+  },
+  {
+    "itemName": "sr_tip_cancel",
+    "imageName": "sr_sr_tip_cancel.png",
+    "roiFront": "472,417,111,42",
+    "roiBack": "424,371,212,116",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "赐福购买提示的新版取消按钮"
   }
 ]

@@ -14,6 +14,7 @@ from tasks.GameUi.page import page_main, page_shikigami_records
 from module.logger import logger
 from tasks.SixRealms.moon_sea.moon_sea import MoonSea, MoonSeaExhausted
 from tasks.SixRealms.peacock_kingdom.peacock_kingdom import PeacockKingdom
+from tasks.SixRealms.pure_buddha.pure_buddha import PureBuddha
 
 
 class ScriptTask(GameUi, SwitchSoul):
@@ -27,12 +28,18 @@ class ScriptTask(GameUi, SwitchSoul):
     def peacock_kingdom(self) -> PeacockKingdom:
         return PeacockKingdom(self.config, self.device)
 
+    @cached_property
+    def pure_buddha(self) -> PureBuddha:
+        return PureBuddha(self.config, self.device)
+
     def run(self):
         _config = self.config.model.six_realms
+        gate = _config.six_realms_gate
+        # 只有月之海读取入场页的双倍剩余次数，其他模式始终按设置的次数执行。
+        use_double_quota = gate.six_realms_type == SixRealmsType.MOON_SEA and gate.double_rewards_only
         cnt = 0
         while True:
-            # 只打双倍奖励模式下次数限制不生效，真正的配额是入场页读到的双倍剩余次数
-            if not _config.six_realms_gate.double_rewards_only and cnt >= _config.six_realms_gate.limit_count:
+            if not use_double_quota and cnt >= gate.limit_count:
                 logger.info('[六道] 次数已用完，退出')
                 break
             if datetime.now() - self.start_time >= _config.six_realms_gate.limit_time_v:
@@ -49,6 +56,9 @@ class ScriptTask(GameUi, SwitchSoul):
                 case SixRealmsType.PEACOCK_KINGDOM:
                     self.switch_current_soul(_config.pk_switch_soul_conf)
                     self.peacock_kingdom.run()
+                case SixRealmsType.PURE_BUDDHA:
+                    self.switch_current_soul(_config.pb_switch_soul_conf)
+                    self.pure_buddha.run()
                 case _:
                     raise ValueError(f'Invalid six_realms_type {_config.six_realms_gate.six_realms_type}')
             cnt += 1

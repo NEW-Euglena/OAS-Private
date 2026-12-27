@@ -35,6 +35,7 @@ _SIX_REALMS_TITLE = "SIXREALMS"
 _SIX_REALMS_TASK_NAMES = {
     "MOONSEA": "MoonSea",
     "PEACOCKKINGDOM": "PeacockKingdom",
+    "PUREBUDDHA": "PureBuddha",
 }
 
 

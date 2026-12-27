@@ -1014,8 +1014,9 @@ class BaseTask(GlobalGameAssets, CostumeBase):
             if clicks >= max_clicks and now - last_click >= max(interval, confirm_delay):
                 raise GameStuckError(f'目标 {target.name} 点击 {clicks} 次后仍未出现')
             if clicks < max_clicks and now - last_click >= interval:
-                if self.click(click_rule, interval=0):
-                    clicks += 1
-                    last_click = now
+                # 此处已自行限频。click 在 interval=0 时执行后也返回 False，不能用它计数。
+                self.click(click_rule, interval=0)
+                clicks += 1
+                last_click = now
             sleep(confirm_delay)
         raise GameStuckError(f'目标 {target.name} 未能在所属界面得到确认')

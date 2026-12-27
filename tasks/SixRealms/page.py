@@ -3,6 +3,7 @@ from tasks.GameUi.assets import GameUiAssets
 from tasks.GameUi.default_pages import (page_exploration, page_six_gates, random_click, page_battle, page_battle_prepare,
                                         page_battle_result, page_reward)
 from tasks.GameUi.page_definition import Page
+from tasks.GameUi.matcher import all_of, any_of, not_
 from tasks.GlobalGame.assets import GlobalGameAssets
 from tasks.SixRealms.assets import SixRealmsAssets
 
@@ -12,8 +13,29 @@ page_sr_prepare_exit = Page(SixRealmsAssets.I_MS_CHECK_EXIT_PREPARE, priority=88
 page_sr_open_store = Page(SixRealmsAssets.I_MS_CHECK_OPEN_STORE, priority=88)
 
 
+def handle_sr_purchase_tip(task) -> bool:
+    """识别到前往购买万相赐福时只取消，不能落入普通确认或空白点击。"""
+    if not task.appear(SixRealmsAssets.I_SR_CHECK_BUY_BOX):
+        return False
+    for checkbox in (SixRealmsAssets.I_SR_NOT_TIP, SixRealmsAssets.I_SR_NOT_TIP_ALT):
+        if task.appear(checkbox):
+            if task.click(checkbox, interval=1.5):
+                task.screenshot()
+                if not task.appear(SixRealmsAssets.I_SR_CHECK_BUY_BOX):
+                    return True
+            break
+    for cancel in (GlobalGameAssets.I_UI_CANCEL, SixRealmsAssets.I_SR_TIP_CANCEL,
+                   SixRealmsAssets.I_SR_DOUBLE_REWARD_CANCEL):
+        if task.appear(cancel):
+            task.click(cancel, interval=1.5)
+            break
+    return True
+
+
 def handle_sr_confirm_tip(task) -> bool:
-    """六道确认弹窗统一处理: 仅凭确认按钮识别, 可选勾选不再提示后确认"""
+    """区分购买提示和普通确认弹窗。"""
+    if handle_sr_purchase_tip(task):
+        return True
     confirm = SixRealmsAssets.I_SR_SELECT_ENSURE_SHORT
     unchecked = SixRealmsAssets.I_SR_NOT_TIP
     if not task.appear(confirm):
@@ -95,10 +117,18 @@ page_seasonrift_forest.add_enter_failure_hooks(handle_enter_seasonrift_forest)
 # ----------------净佛刹----------------
 def handle_enter_pure_buddha_realm(task) -> bool:
     """六道之门页面切换到净佛刹"""
-    task.ui_click(SixRealmsAssets.I_SR_SWITCH, SixRealmsAssets.I_SR_TO_PURE_BUDDHA_REALM, interval=1.5)
+    if not task.ui_click_until_appear_or_timeout(
+            SixRealmsAssets.I_SR_SWITCH, SixRealmsAssets.I_SR_TO_PURE_BUDDHA_REALM, interval=1.5, timeout=8):
+        return False
     return task.appear_then_click(SixRealmsAssets.I_SR_TO_PURE_BUDDHA_REALM)
 
-page_pure_buddha_realm = Page(SixRealmsAssets.I_SR_PURE_BUDDHA_REALM_INFO)
+page_pure_buddha_realm = Page(
+    all_of(SixRealmsAssets.I_PB_CHECK_MAIN,
+           not_(SixRealmsAssets.I_PB_OPEN60),
+           any_of(SixRealmsAssets.I_SR_PURE_BUDDHA_REALM_INFO, SixRealmsAssets.I_PB_START,
+                  SixRealmsAssets.I_PB_CONTINUE)),
+    category="six_realms", priority=30,
+)
 page_pure_buddha_realm.connect(page_six_gates, GlobalGameAssets.I_UI_BACK_BLUE, key="page_pure_buddha_realm->page_six_gates")
 page_six_gates.connect(page_pure_buddha_realm, GameUiAssets.I_CHECK_PURE_BUDDHA_REALM, key="page_six_gates->page_pure_buddha_realm")
 page_pure_buddha_realm.add_enter_failure_hooks(handle_enter_pure_buddha_realm)
