@@ -36,10 +36,16 @@ class SwitchAccount(LoginAccount, ExitGame, GameUi, SwitchAccountAssets):
     def switchAccount(self):
         logger.info("[切换账号] 开始切换账号 %s-%s", self.to_account_info.character, self.to_account_info.svr)
         # 处理上次切换失败可能残留的「选择区域」界面
+        self.screenshot()
+        if self.appear(self.I_SA_NEW_SVR_CANCEL) and (self.appear(self.I_CHECK_LOGIN_FORM)
+                                                    or self._is_region_select_page()):
+            if not self._clear_new_svr_popup():
+                return False
         if self._is_region_select_page():
             logger.info("[切换账号] 检测到残留的选择区域界面，先关闭")
             self.click(self.C_SA_REGION_CLOSE_BTN, 1.5)
             time.sleep(1)
+            self.screenshot()
         # 判断所处界面
         curPage = self.get_current_page()
 

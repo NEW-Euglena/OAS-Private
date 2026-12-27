@@ -25,41 +25,101 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
         """2026-10 新版「选择区域」界面：区域页签 + 角色卡片网格"""
         return self.ocr_appear(self.O_SA_CHECK_SELECT_REGION) or self.ocr_appear(self.O_SA_CHECK_SELECT_SVR)
 
-    @staticmethod
-    def _region_match_card(texts, keyword: str) -> int:
-        """在卡片网格 OCR 文本中匹配目标名字，返回命中的下标，未找到返回 -1
+    def _clear_new_svr_popup(self) -> bool:
+        """登录或选区时先关闭新服集结弹窗，确认遮挡消失后才能继续。"""
+        for _ in range(3):
+            if not self.appear(self.I_SA_NEW_SVR_CANCEL):
+                return True
+            self.click(self.I_SA_NEW_SVR_CANCEL, interval=1)
+            time.sleep(1)
+            self.screenshot()
+        return not self.appear(self.I_SA_NEW_SVR_CANCEL)
 
-        游戏内角色名/区服名存在 OCR 误识（如 逆迴→逆迎、恵→善），
-        精确包含之外再按字重合度兜底，判定方式与旧版服务器列表一致；
-        另对 OCR 漏字做兜底：候选是关键词的残缺片段（如两字名只识出末字）也算命中
-        """
+    def _open_select_svr(self, svr_name: str = '') -> str | None:
+        """兼容新版网格与旧版列表。仅在确认处于登录界面时点切换。"""
+        for attempt in range(4):
+            clicked = False
+            deadline = time.monotonic() + 3
+            while time.monotonic() < deadline:
+                self.screenshot()
+                if not self._clear_new_svr_popup():
+                    return None
+                if self._is_region_select_page():
+                    return 'region'
+                if self.appear(self.I_SA_CHECK_SELECT_SVR_1) or self.appear(self.I_SA_CHECK_SELECT_SVR_2):
+                    return 'legacy'
+                if not clicked and self.appear(self.I_CHECK_LOGIN_FORM):
+                    if svr_name:
+                        self.O_SA_LOGIN_FORM_SVR_NAME.keyword = svr_name
+                        if self.ocr_appear(self.O_SA_LOGIN_FORM_SVR_NAME):
+                            return 'current'
+                    clicked = self.click(self.C_SA_LOGIN_FORM_SWITCH_SVR_BTN, interval=1.5)
+                time.sleep(0.4)
+            logger.warning("[切换账号] 打开选区超时（%d/4）", attempt + 1)
+            # 新账号的登录界面可能还未就绪，只刷新一次，不触碰账号切换按钮。
+            if attempt == 1 and self.appear(self.I_CHECK_LOGIN_FORM):
+                self.click(self.C_SA_LOGIN_FORM_USER_CENTER, interval=1.5)
+                if self.wait_until_appear(self.I_SA_SWITCH_ACCOUNT_BTN, wait_time=3):
+                    if not BaseTask.ui_click_until_disappear(
+                            self, self.I_SA_SWITCH_ACCOUNT_BTN, click_target=self.C_SA_LOGIN_FORM_USER_CENTER_CLOSE_BTN,
+                            interval=1, timeout=5, max_clicks=3):
+                        return None
+                    time.sleep(1.5)
+        return None
+
+    @staticmethod
+    def _region_match_card(texts, keyword: str) -> int | None:
+        """精确名字优先，保留 OCR 漏字兜底。未命中返回 -1，同分冲突返回 None。"""
+        if not keyword:
+            return -1
+        best = 0
+        hit = -1
         for index, text in enumerate(texts):
             stripped = text.lstrip('1234567890 ([<>])【】（）》《》')
+            score = 0
             for candidate in (stripped, text):
-                if candidate and candidate in keyword:
-                    return index
-                if len(candidate) < 2:
+                if candidate == keyword:
+                    score = 4
+                    break
+                if not candidate:
                     continue
-                if keyword in candidate:
-                    return index
-                common = set(keyword) & set(candidate)
-                if len(common) > max(len(keyword), len(candidate)) * 0.5:
-                    return index
-        return -1
+                if keyword in candidate or (len(candidate) >= 2 and candidate in keyword):
+                    score = max(score, 3)
+                elif len(set(keyword) & set(candidate)) > max(len(keyword), len(candidate)) * 0.5:
+                    score = max(score, 2)
+                elif candidate in keyword:
+                    score = max(score, 1)
+            if score > best:
+                best, hit = score, index
+            elif score and score == best:
+                hit = None
+        return hit
 
     def _region_find_card(self, keyword: str, click_dy: int):
         """在「选择区域」卡片网格中查找目标文本，返回点击坐标 (cx, cy)
 
         @param click_dy: 相对文本框顶部的纵向偏移，角色名在卡片下方取负、区服名在卡片上方取正
-        找不到时返回 None（由调用方负责关闭面板）
+        确认找不到时返回 False，识别异常或有歧义时返回 None。
         """
         ocr_rule = self.O_SA_SELECT_SVR_CHARACTER_LIST
         last_texts = None
-        while 1:
+        for _ in range(12):
             self.screenshot()
+            if not self._clear_new_svr_popup() or not self._is_region_select_page():
+                return None
             ocr_res = ocr_rule.detect_and_ocr(self.device.image)
-            texts = [res.ocr_text for res in ocr_res]
+            texts = [res.ocr_text.strip() for res in ocr_res or []]
+            if not any(texts):
+                if last_texts == []:
+                    logger.warning("[切换账号] 连续两次未读到选区卡片，中止登录")
+                    return None
+                last_texts = []
+                time.sleep(0.5)
+                continue
             hit = self._region_match_card(texts, keyword)
+            if hit is None:
+                logger.warning("[切换账号] 多张卡片同时匹配 %s，中止登录", keyword)
+                return None
             if hit >= 0:
                 box = ocr_res[hit].box
                 cx = int(ocr_rule.roi[0] + (box[0][0] + box[2][0]) / 2)
@@ -69,21 +129,24 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             # 两次 OCR 结果相同表示已滑动到尽头
             if last_texts == texts:
                 logger.warning("[切换账号] 选择区域未找到 %s", keyword)
-                break
+                return False
             last_texts = texts
             logger.info("[切换账号] 未找到 %s，向上滑动卡片列表", keyword)
             self.swipe(self.S_SA_REGION_GRID_SCROLL)
             time.sleep(2)
         return None
 
-    def _region_select_and_enter(self, keyword: str, click_dy: int) -> bool:
+    def _region_select_and_enter(self, keyword: str, click_dy: int) -> bool | None:
         """选择区域界面：找到卡片后交替点击卡片与「进入游戏」直到面板关闭
 
         点卡片可能直接进游戏，也可能停在选中态需要再点「进入游戏」，交替点击覆盖两种行为
         """
         point = self._region_find_card(keyword, click_dy)
         if point is None:
+            return None
+        if point is False:
             self.click(self.C_SA_REGION_CLOSE_BTN, 1.5)
+            time.sleep(0.5)
             return False
         cx, cy = point
         tmp_click = RuleClick(roi_back=deepcopy(self.O_SA_SELECT_SVR_CHARACTER_LIST.roi),
@@ -91,20 +154,30 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
         logger.info("[切换账号] 开始在选择区域确认进入 %s", keyword)
         deadline = Timer(20).start()
         click_card = True
+        selected = False
+        missing = 0
         while not deadline.reached():
             self.screenshot()
+            if self.appear(self.I_SA_NEW_SVR_CANCEL):
+                if not self._clear_new_svr_popup():
+                    return None
+                # 点卡片后弹出新服提示时，取消弹窗不代表该角色已选中。
+                click_card, selected = True, False
             if not self._is_region_select_page():
-                logger.info("[切换账号] 已离开选择区域界面")
-                return True
-            if click_card:
-                self.click(tmp_click, interval=1.5)
+                missing += 1
+                if missing >= 2:
+                    return True if selected else None
             else:
-                self.click(self.C_SA_REGION_ENTER_GAME_BTN, interval=1.5)
-            click_card = not click_card
+                missing = 0
+                target = tmp_click if click_card else self.C_SA_REGION_ENTER_GAME_BTN
+                if self.click(target, interval=1.5):
+                    selected = True
+                    click_card = not click_card
             time.sleep(0.5)
         logger.warning("[切换账号] 选择区域确认进入超时")
-        self.click(self.C_SA_REGION_CLOSE_BTN, 1.5)
-        return False
+        if self._is_region_select_page():
+            self.click(self.C_SA_REGION_CLOSE_BTN, 1.5)
+        return None
 
     def switch_svr(self, svrName: str):
         """
@@ -112,32 +185,35 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
         @param svrName:
         @type svrName:
         """
-        # 2026-10 新版「选择区域」界面：卡片网格上直接按区服名选择（区服名在卡片上方，点击向下偏移）
-        if self._is_region_select_page():
-            return self._region_select_and_enter(svrName, 45)
-        self.O_SA_LOGIN_FORM_SVR_NAME.keyword = svrName
-        if self.ocr_appear(self.O_SA_LOGIN_FORM_SVR_NAME):
+        page = self._open_select_svr(svrName)
+        if page is None:
+            return False
+        if page == 'current':
             return True
-        self.ui_click(self.C_SA_LOGIN_FORM_SWITCH_SVR_BTN, self.I_SA_CHECK_SELECT_SVR_1, 1.5)
+        if page == 'region':
+            return self._region_select_and_enter(svrName, 45)
         # 展开底部角色列表,显示角色所属服务器
         self.screenshot()
+        if not self._clear_new_svr_popup():
+            return False
         if self.appear(self.I_SA_CHECK_SELECT_SVR_1) and (not self.appear(self.I_SA_CHECK_SELECT_SVR_2)):
-            self.click(self.O_SA_SELECT_SVR_CHARACTER_LIST)
+            self.click(self.C_SA_SELECT_SVR_CHARACTER_LIST)
 
         self.O_SA_SELECT_SVR_SVR_LIST.keyword = svrName
         found = False
-        lastSvrList: tuple = ()
-        while 1:
+        lastSvrList = None
+        for _ in range(12):
             self.screenshot()
-            self.device.image = threshold_bgr_to_inverted_rgb(self.device.image, threshold=100)
-
-            ocrRes = self.O_SA_SELECT_SVR_SVR_LIST.detect_and_ocr(self.device.image)
+            if not self._clear_new_svr_popup():
+                return False
+            image = threshold_bgr_to_inverted_rgb(self.device.image, threshold=100)
+            ocrRes = self.O_SA_SELECT_SVR_SVR_LIST.detect_and_ocr(image)
             # 受限于图像识别文字准确率,此处对识别结果与实际服务器名字 进行检查 字重合度大于阈值 就认为查找成功
             thresh = 0.5
             ocrSvrList = [res.ocr_text for res in ocrRes]
             for index, ocrSvrName in enumerate(ocrSvrList):
                 if len(ocrSvrName) < 3:
-                    break
+                    continue
                 tmp = set(svrName).intersection(set(ocrSvrName))
                 if len(tmp) > max(len(svrName), len(ocrSvrName)) * thresh:
                     logger.info("[切换账号] 找到相似服务器 %s，与目标 %s 相似", ocrSvrName, svrName)
@@ -163,32 +239,32 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
         self.click(self.C_SA_LOGIN_FORM_CANCEL_SVR_SELECT)
         return False
 
-    def switch_character(self, characterName: str):
+    def switch_character(self, characterName: str) -> bool | None:
         """
               需保证账号已登录 且处于登录界面
         @param characterName:
-        @return:
+        @return: 未找到角色返回 False，可按区服名查找。选区操作异常返回 None，中止本次登录。
         @rtype:
         """
         logger.info("[切换账号] 开始切换角色")
-        # 改成对比是否出现 已有角色 
-        self.ui_click(self.C_SA_LOGIN_FORM_SWITCH_SVR_BTN, self.O_SA_CHECK_SELECT_SVR)
-        # 2026-10 新版「选择区域」界面：卡片网格上直接按角色名选择（角色名在卡片下方，点击向上偏移）
-        if self._is_region_select_page():
+        if not characterName:
+            return False
+        page = self._open_select_svr()
+        if page is None:
+            return None
+        if page == 'region':
             return self._region_select_and_enter(characterName, -55)
-        # 展开底部角色列表,显示角色所属服务器
-        self.screenshot()
-        while (not self.appear(self.I_SA_CHECK_SELECT_SVR_2)) and self.appear(self.I_SA_CHECK_SELECT_SVR_1):
-            logger.info("[切换账号] 展开服务器图标")
-            self.click(self.C_SA_SELECT_SVR_CHARACTER_LIST, interval=1.5)
-            self.wait_until_appear(self.I_SA_CHECK_SELECT_SVR_2, False, 1)
-            # self.ui_click(self.C_SA_SELECT_SVR_CHARACTER_LIST, self.I_SA_CHECK_SELECT_SVR_2, 1.5)
-            self.screenshot()
-
+        # 旧版列表需要展开角色图标。
+        if not self.appear(self.I_SA_CHECK_SELECT_SVR_2):
+            if not self.ui_click_until_appear_or_timeout(
+                    self.C_SA_SELECT_SVR_CHARACTER_LIST, self.I_SA_CHECK_SELECT_SVR_2, interval=1.5, timeout=6):
+                return None
         self.O_SA_SELECT_SVR_CHARACTER_LIST.keyword = characterName
         lastCharacterNameList = []
-        while 1:
+        for _ in range(12):
             self.screenshot()
+            if not self._clear_new_svr_popup():
+                return None
             ocrRes = self.O_SA_SELECT_SVR_CHARACTER_LIST.detect_and_ocr(self.device.image)
             # 去除角色等级数字
             characterNameList = [ocrResItem.ocr_text.lstrip('1234567890 ([<>])【】（）《》') for ocrResItem in ocrRes]
@@ -212,8 +288,10 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
                 # 此时 tmp 内存储的时角色名位置,而点击角色名没有反应
                 # 所以需要获取到对应的服务器图标位置
                 tmpClick.roi_front[1] -= 30
-                self.ui_click_until_disappear(tmpClick, stop=self.I_SA_CHECK_SELECT_SVR_2,
-                                              interval=3)
+                if not BaseTask.ui_click_until_disappear(
+                        self, self.I_SA_CHECK_SELECT_SVR_2, click_target=tmpClick, interval=3,
+                        timeout=10, max_clicks=3, guard=self._clear_new_svr_popup):
+                    return None
                 logger.info("[切换账号] 找到角色 %s，并点击其服务器图标", characterName)
                 return True
             if lastCharacterNameList == characterNameList:
@@ -320,7 +398,8 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
         @rtype:bool
         """
         self.screenshot()
-        #
+        if not self._clear_new_svr_popup():
+            return False
         if not (self.appear(self.I_CHECK_LOGIN_FORM) or self.appear(self.I_SA_NETEASE_GAME_LOGO)):
             logger.error("[切换账号] 未知页面，%s %s 登录失败", accountInfo.character, accountInfo.svr)
             return False
@@ -330,8 +409,11 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
         isCharacterSelected = False
         self.O_SA_ACCOUNT_ACCOUNT_SELECTED.keyword = accountInfo.account
         self.O_SA_LOGIN_FORM_USER_CENTER_ACCOUNT.keyword = accountInfo.account
-        while 1:
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
             self.screenshot()
+            if not self._clear_new_svr_popup():
+                return False
             # 处于 选择服务器界面 直接点击空白区域退出该界面 进入切换账号流程
             if self.appear(self.I_SA_CHECK_SELECT_SVR_1) or self.appear(self.I_SA_CHECK_SELECT_SVR_2):
                 self.click(self.C_SA_LOGIN_FORM_CANCEL_SVR_SELECT)
@@ -341,6 +423,7 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             if self.appear(self.I_SA_LOGIN_FORM_APPLE):
                 btn = self.I_SA_LOGIN_FORM_ANDROID if accountInfo.apple_or_android else self.I_SA_LOGIN_FORM_APPLE
                 self.ui_click_until_disappear(btn)
+                time.sleep(2.5)
                 isAccountLogon = True
                 continue
             # 处于选择账号界面
@@ -379,15 +462,21 @@ class LoginAccount(BaseTask, SwitchAccountAssets):
             if not (self.appear(self.I_SA_NETEASE_GAME_LOGO) or self.appear(self.I_SA_SWITCH_ACCOUNT_BTN)):
                 # 判断是否已经账号登录
                 if not isAccountLogon:
-                    self.click(self.C_SA_LOGIN_FORM_USER_CENTER)
+                    if self.appear(self.I_CHECK_LOGIN_FORM):
+                        self.click(self.C_SA_LOGIN_FORM_USER_CENTER, interval=1.5)
+                    time.sleep(0.3)
                     continue
 
                 # 已登录 查找对应角色
-                if not isCharacterSelected and self.switch_character(accountInfo.character):
-                    isCharacterSelected = True
-                    continue
+                isCharacterSelected = self.switch_character(accountInfo.character)
+                if isCharacterSelected is None:
+                    logger.warning("[切换账号] 选区操作未完成，中止本次登录")
+                    return False
                 break
             continue
+        else:
+            logger.warning("[切换账号] 等待登录界面超时")
+            return False
 
         # 切换角色失败 /未找到该角色
         # 尝试使用 选择服务器方式
