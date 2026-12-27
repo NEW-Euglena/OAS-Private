@@ -131,11 +131,12 @@ class DraftDuelCooperationMixin:
     def _captain_selection(self, number, names, template_keys=None):
         """队员上报候选；决策绑定双方已选前缀和候选，拒绝旧轮指令。"""
         from tasks.DraftDuel.strategy import Pick
-        from tasks.DraftDuel.strategy.runtime_policy import choose_pick
+        from tasks.DraftDuel.strategy.runtime_policy import choose_pair
         self._draft_offer = dict(number=number, names=list(names), picks=list(self.draft_selected))
         if template_keys:
             self._draft_offer['template_keys'] = {name: key for name, key in template_keys.items() if name and key}
-        self._sync_draft_state(allow_partial=True)
+        if not self._sync_draft_state(allow_partial=True):
+            return None
         captain = self.config.draft_duel.draft_duel_config.match_mode == DraftMatchMode.CAPTAIN
         if captain:
             other = getattr(self, '_draft_peer_offer', None)
@@ -150,16 +151,9 @@ class DraftDuelCooperationMixin:
                     previous.get('member_offer') == other):
                 decision = previous
             else:
-                own_keys = self._draft_offer.get('template_keys')
-                peer_keys = other.get('template_keys')
-                own_pick = choose_pick(self, [n for n in names if n], team=self.draft_selected,
-                                      **({'template_keys': own_keys} if own_keys else {}))
-                peer_pick = choose_pick(self, [n for n in other['names'] if n], team=other['picks'],
-                                       **({'template_keys': peer_keys} if isinstance(peer_keys, dict) else {}))
-                a, b = own_pick.name, peer_pick.name
-                score = own_pick.score + peer_pick.score
+                a, b, score, reason = choose_pair(self._draft_offer, other)
                 decision = dict(captain_offer=self._draft_offer, member_offer=other,
-                                captain_pick=a, member_pick=b, score=score)
+                                captain_pick=a, member_pick=b, score=score, reason=reason)
                 self._draft_pick_decision = decision
                 self._save_draft_checkpoint('select')
             self._sync_draft_state(allow_partial=True)
@@ -168,10 +162,17 @@ class DraftDuelCooperationMixin:
             decision = getattr(self, '_draft_peer_decision', None)
             if not isinstance(decision, dict) or decision.get('member_offer') != self._draft_offer:
                 return None
+            # 队长可能已确认本轮，只核对作决定时的前几轮名单。
+            source = decision.get('captain_offer')
+            if (not isinstance(source, dict) or source.get('number') != number or
+                    source.get('picks') != list(self.draft_peer_picks[:number - 1]) or
+                    len(source['picks']) != number - 1 or not decision.get('captain_pick') or
+                    decision['captain_pick'] not in source.get('names', ())):
+                return None
             name = decision.get('member_pick')
-        if name not in names:
+        if not name or name not in names or name in self.draft_selected:
             return None
-        return Pick(name, decision['score'], ('队长使用固定策略分别选择双方候选',), ())
+        return Pick(name, decision['score'], (decision.get('reason', '沿用本轮队长选卡结果'),), ())
 
     def _prepare_captain_lineup(self):
         """首次匹配由队长下发双方三人名单；队员不调用阵容优化器。"""
@@ -190,7 +191,7 @@ class DraftDuelCooperationMixin:
             if not isinstance(plan, dict):
                 return False
             own, peer = plan.get('member', []), plan.get('captain', [])
-            if (len(own) != 3 or len(peer) != 3 or len(set(own)) != 3 or len(set(peer)) != 3 or
+            if (len(own) != 3 or len(peer) != 3 or len(set((*own, *peer))) != 6 or
                     not set(own).issubset(self.draft_selected) or
                     not set(peer).issubset(self.draft_peer_picks)):
                 return False

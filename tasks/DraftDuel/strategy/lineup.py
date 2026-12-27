@@ -47,6 +47,12 @@ USER_TIERS = {'莹草': '特等', '云间不见岳': '特等',
               '思金神': '特等', '神无月': '特等',
               '鬼童丸': '特等', '茨木童子': '特等'}
 SUMMON_SLOT_USERS = frozenset({'猫川', '千姬', '雪御前', '跳跳妹妹', '惠比寿'})
+# 原有单人规划的硬限制保留，联合阵容按同侧召唤位的实际冲突扣分。
+ALLY_SUMMON = SUMMON_SLOT_USERS | {'月读', '慧明灯', '金鱼姬'}
+ENEMY_SUMMON = frozenset({'丑时之女', '小袖之手', '缚骨清姬', '绘世花鸟卷'})
+SHIRANUI_PARTNERS = frozenset({'鸦天狗', '酒吞童子', '吸血姬', '姑获鸟', '鬼切', '化鲸',
+                              '久次良', '鬼童丸', '待宵姑获鸟', '食灵', '心狩鬼女红叶', '猫川'})
+KAORU_CONFLICTS = frozenset({'铃彦姬', '季', '百羽凤凰火'})
 USER_ROLES = {
     '梦山白藏主': {'support'},
     '灼华桃花妖': {'sustain'},
@@ -295,6 +301,9 @@ def _levenshtein_distance(left: str, right: str) -> int:
     return previous[-1]
 
 
+PANEL_NAME_ALIASES = {'弈': '奕', '萤草': '莹草', '晨晖惠比寿': '晨辉惠比寿', '晴思日和坊': '情思日和坊'}
+
+
 def normalize_name(name: str, catalog: Mapping[str, Entry] = CATALOG) -> str | None:
     """短名只接受精确匹配；长名使用唯一的莱文斯坦近似结果。"""
     if '?' in (name or '') or '？' in (name or ''):
@@ -304,6 +313,10 @@ def normalize_name(name: str, catalog: Mapping[str, Entry] = CATALOG) -> str | N
     canonical = {_name_text(candidate): candidate for candidate in catalog}
     if value in canonical:
         return canonical[value]
+    # 仅放行本地面板库确实使用的异名，短名字仍不做模糊猜测。
+    alias = PANEL_NAME_ALIASES.get(value)
+    if alias in catalog:
+        return alias
     if len(value) < 3:
         return None
     value = value.replace('灶门称豆子', '灶门祢豆子')
@@ -611,9 +624,33 @@ def composition_counts(names: Iterable[str], catalog: Mapping[str, Entry] = CATA
             'amplify': amplify, 'heal_only': heal_only}
 
 
+def conflicts(names, *, drafting=False, late=True):
+    """以本地规则分计价。备选可以不上阵，选卡时比最终上阵扣得轻。"""
+    cards = set(names)
+    costs = {}
+    for side, users, points in (('我方', ALLY_SUMMON, 12 if drafting else 20),
+                                ('敌方', ENEMY_SUMMON, 8 if drafting else 18)):
+        extra = len(cards & users) - 1
+        if extra > 0:
+            costs[f'{side}召唤位冲突'] = points * extra
+    if late and '不知火' in cards and not cards & SHIRANUI_PARTNERS:
+        costs['不知火缺普攻搭档'] = 5 if drafting else 8
+    if '薰' in cards and cards & KAORU_CONFLICTS:
+        costs['薰与锁血式神冲突'] = (5 if drafting else 8) * len(cards & KAORU_CONFLICTS)
+    if drafting and late:
+        # 双端按所有已选牌补缺，保留本地无火核心和初音未来的角色定义。
+        tags = [role_tags(CATALOG[n]) for n in cards if n in CATALOG]
+        fire = sum('fire' in tag for tag in tags)
+        if fire < FIRE_TARGET and len(cards & NO_FIRE_CORE) < 2:
+            costs['打火不足'] = 10 if not fire else 3
+        if not any('damage' in tag for tag in tags):
+            costs['缺少输出'] = 12
+    return costs
+
+
 def team_score(names: Iterable[str], catalog: Mapping[str, Entry] = CATALOG,
                speeds: Mapping[str, int] | None = None,
-               defenses: Mapping[str, int] | None = None) -> float:
+               defenses: Mapping[str, int] | None = None, *, drafting: bool = False) -> float:
     team = list(names)
     if len(team) != len(set(team)):
         raise ValueError('阵容中不能重复选择同名式神')
@@ -666,7 +703,9 @@ def team_score(names: Iterable[str], catalog: Mapping[str, Entry] = CATALOG,
         score += 8
     elif len(team) >= 4:
         score -= 12
-    score -= 20 * max(0, len(SUMMON_SLOT_USERS.intersection(team)) - 1)
+    # 选卡由决策层合并双方候选后统一计算，避免同一冲突被两次扣分。
+    if not drafting:
+        score -= sum(conflicts(team).values())
     # 表中明确写出的正向搭配。仅命中实际同队名称才加分。
     pairs = (
         ({'初音未来', '鲸汐千姬'}, 9),
@@ -721,11 +760,11 @@ def _premium_dps(name: str, catalog: Mapping[str, Entry] = CATALOG) -> bool:
     return entry.tier == '特等' and isinstance(strength, (int, float)) and strength >= 35
 
 
-def choose_pick(offers: Iterable[str], team: Iterable[str] = (), *,
+def _rank_picks(offers: Iterable[str], team: Iterable[str] = (), *,
                 team_size: int = 5, speeds: Mapping[str, int] | None = None,
                 defenses: Mapping[str, int] | None = None,
-                catalog: Mapping[str, Entry] = CATALOG) -> Pick:
-    """在当前候选中选一个；候选识别不完整时由界面层重试 OCR。"""
+                catalog: Mapping[str, Entry] = CATALOG) -> list[Pick]:
+    """保留本地角色筛选和同分顺序，供单人或队长联合决策。"""
     current = tuple(team)
     if not 1 <= team_size <= 8 or len(current) >= team_size:
         raise ValueError('队伍人数配置无效或已满')
@@ -836,13 +875,13 @@ def choose_pick(offers: Iterable[str], team: Iterable[str] = (), *,
                 candidates = list(pool) if strict else _widen(pool)
                 formula_hint = hint
                 break
-    baseline = team_score(current, catalog, speeds, defenses)
+    baseline = team_score(current, catalog, speeds, defenses, drafting=True)
     existing_roles = set().union(*existing_tags)
     pick_table = battle_stats._tally('ours') if battle_stats is not None else None
     ranked = []
     for name in candidates:
         entry = catalog[name]
-        gain = team_score((*current, name), catalog, speeds, defenses) - baseline
+        gain = team_score((*current, name), catalog, speeds, defenses, drafting=True) - baseline
         # 前两手先抢强力输出(用户口径): 此时阵容还没成型, 公式分不该压过强输出
         if len(current) < 2 and counts['damage'] < 2 and _premium_dps(name, catalog):
             gain += 24
@@ -910,8 +949,34 @@ def choose_pick(offers: Iterable[str], team: Iterable[str] = (), *,
         ranked.append((gain, tier_points(entry, current, speed=(speeds or {}).get(name),
                                         defense=(defenses or {}).get(name)),
                        name, tuple(reasons)))
-    gain, _, name, reasons = max(ranked, key=lambda item: (item[0], item[1], item[2]))
-    return Pick(name, gain, reasons, suggested_souls(catalog[name]))
+    return [Pick(name, gain, reasons, suggested_souls(catalog[name]))
+            for gain, _, name, reasons in sorted(ranked, reverse=True)]
+
+
+def best_pick(options, team):
+    """在已选三张后再检查普攻搭档和缺火，避免开局误伤可补齐的组合。"""
+    current = tuple(team)
+    late = len(current) >= 3
+    before = sum(conflicts(current, drafting=True, late=late).values())
+    ranked = []
+    for pick in options:
+        costs = conflicts((*current, pick.name), drafting=True, late=late)
+        delta = before - sum(costs.values())
+        reasons = pick.reasons
+        if delta:
+            reasons += (f'阵容调整 {delta:+d} 分',)
+        ranked.append(Pick(pick.name, pick.score + delta, reasons, pick.suggested_souls))
+    return max(ranked, key=lambda pick: pick.score)
+
+
+def choose_pick(offers: Iterable[str], team: Iterable[str] = (), *,
+                team_size: int = 5, speeds: Mapping[str, int] | None = None,
+                defenses: Mapping[str, int] | None = None,
+                catalog: Mapping[str, Entry] = CATALOG) -> Pick:
+    """从本轮候选中选择一张。"""
+    team = tuple(team)
+    return best_pick(_rank_picks(offers, team, team_size=team_size, speeds=speeds,
+                                 defenses=defenses, catalog=catalog), team)
 
 
 def plan_lineup(available: Iterable[str], *, team_size: int = 5,
