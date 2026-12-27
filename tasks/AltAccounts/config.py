@@ -25,6 +25,9 @@ class Scheduler(BaseScheduler):
 
 
 class AltAccountInfo(AccountInfo):
+    # 单抽手势发出后立即保存，独立于整轮每日琐事的完成时间。
+    daily_summon_dt: DateTime = Field(default=DateTime.fromisoformat("2023-01-01 00:00:00"),
+                                     json_schema_extra={'ui_hidden': True})
     # 本小号上次完成每周琐事的时间，由脚本自动记录用于判断是否需要再次执行
     weekly_complete_time: DateTime = Field(
         default=DateTime.fromisoformat("2023-01-01 00:00:00"),

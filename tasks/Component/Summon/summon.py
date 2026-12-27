@@ -1,24 +1,23 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
-import time
-
 import random
+import re
+import time
 
 from tasks.Component.Summon.assets import SummonAssets
 from tasks.base_task import BaseTask
 from module.logger import logger
-import re
+from module.exception import GameStuckError
+
 
 class Summon(BaseTask, SummonAssets):
-
 
     def summon(self):
         """
         召唤, 就是随机画一个， 划线
         :return:
         """
-        self.screenshot()
         random_swipe = random.randint(0, 3)
         target_swipe = None
         match random_swipe:
@@ -27,7 +26,7 @@ class Summon(BaseTask, SummonAssets):
             case 2: target_swipe = self.S_RANDOM_SWIPE_3
             case 3: target_swipe = self.S_RANDOM_SWIPE_4
             case _: target_swipe = self.S_RANDOM_SWIPE_1
-        self.swipe(target_swipe, interval=0.5)
+        return self.swipe(target_swipe, interval=0.5)
 
     def summon_mystery_pattern(self):
         """
@@ -71,80 +70,79 @@ class Summon(BaseTask, SummonAssets):
         if current_pattern is None:
             logger.warning(f'不支持的月份: {current_month}')
             return
-        self.screenshot()
-        self.device.draw_adb(current_pattern)
+        if self.device.is_desktop:
+            from module.device.method.minitouch import smooth_path
+            points = smooth_path(current_pattern)
+            self.device.handle_control_check('summon_mystery_pattern')
+            self.device.press_and_drag_window_message(
+                points[0], [(point, 0.01) for point in points[1:]], 0.05, 0.05)
+        else:
+            self.device.draw_adb(current_pattern)
+        return True
 
+    def summon_one(self, draw_mystery_pattern=False) -> bool:
+        """提交一次普通召唤，结果页由每日任务统一收尾。"""
+        return self._draw_one(self.I_BLUE_TICKET, self.O_ONE_TICKET, self.I_ONE_TICKET, draw_mystery_pattern)
 
-
-    def summon_one(self,draw_mystery_pattern=False):
-        """
-        确保在召唤界面,每日召唤一次
-        召唤结束后回到 召唤主界面
-        :return:
-        """
-        logger.info('[召唤] 召唤一次')
-        self.wait_until_appear(self.I_BLUE_TICKET)
-        while True:
-            ticket_info = self.O_ONE_TICKET.ocr(self.device.image)
-            # 处理 None 和空字符串
-            if ticket_info is None or ticket_info == '':
-                ticket_info = 0
-            else:
-                # 使用正则表达式提取字符串中的数字
-                match = re.search(r'\d+', ticket_info)
-                if match:
-                    ticket_info = int(match.group())
-                else:
-                    logger.warning(f'[召唤] 无效的票数识别结果: {ticket_info}，应为数字字符串')
-                    ticket_info = 0  # 将无效值设置为默认值 0
-            if ticket_info <= 0:
-                logger.warning('[召唤] 已没有蓝票')
-                return
-            # 某些情况下滑动异常
-            self.S_RANDOM_SWIPE_1.name = 'S_RANDOM_SWIPE'
-            self.S_RANDOM_SWIPE_2.name = 'S_RANDOM_SWIPE'
-            self.S_RANDOM_SWIPE_3.name = 'S_RANDOM_SWIPE'
-            self.S_RANDOM_SWIPE_4.name = 'S_RANDOM_SWIPE'
-            while 1:
-                self.screenshot()
-                if self.appear(self.I_ONE_TICKET):
-                    break
-                if self.appear_then_click(self.I_BLUE_TICKET, interval=1):
-                    continue
-
-            # 画一张票
+    def _draw_one(self, ticket, counter, single, draw_mystery_pattern=False) -> bool:
+        """普通和今忆召唤共用单抽流程。发出手势后不再读余票或重画。"""
+        if not self.wait_until_appear(ticket, wait_time=8):
+            return False
+        count = counter.ocr(self.device.image)
+        match = re.fullmatch(r'\s*[xX×]?\s*(\d+)\s*', count or '')
+        if not match or int(match[1]) <= 0:
+            logger.warning(f'[召唤] 无可用票或票数未识别，跳过本次召唤：{count!r}')
+            return False
+        if not self.ui_click_until_appear_or_timeout(ticket, single, interval=1, timeout=8):
+            return False
+        for _ in range(3):
             time.sleep(0.5)
-            while 1:
-                self.screenshot()
-                if self.appear(self.I_SM_CONFIRM, interval=0.6):
-                    self.ui_click_until_disappear(self.I_SM_CONFIRM)
-                    break
-                if self.appear(self.I_SM_CONFIRM_2, interval=0.6):
-                    self.ui_click_until_disappear(self.I_SM_CONFIRM_2)
-                    break
-                if self.appear(self.I_ONE_TICKET, interval=1):
-                    # 某些时候会点击到 “语言召唤”
-                    if self.appear_then_click(self.I_UI_CANCEL, interval=0.8):
-                        continue
-                    if draw_mystery_pattern:
-                        self.summon_mystery_pattern()
-                    else:
-                        self.summon()
-                    continue
-            logger.info('[召唤] 召唤一次成功')
+            self.screenshot()
+            if self.appear(self.I_UI_CANCEL):
+                self.click(self.I_UI_CANCEL, interval=0.8)
+                continue
+            if self.appear(single):
+                return self.summon_mystery_pattern() if draw_mystery_pattern else self.summon()
+        return False
 
+    def _click_summon_continue(self) -> bool:
+        """限定结果页完整文案，避免子串匹配到“继续召唤”。"""
+        rule = self.O_SM_CONTINUE
+        results = rule.detect_and_ocr(self.device.image)
+        if len(results) != 1 or ''.join(results[0].ocr_text.split()) not in ('继续', '点击继续', '点击屏幕继续'):
+            return False
+        x, y = results[0].box[0]
+        right, bottom = results[0].box[2]
+        if not (0 <= x < right <= rule.roi[2] and 0 <= y < bottom <= rule.roi[3]):
+            return False
+        rule.area = (int(x + rule.roi[0]), int(y + rule.roi[1]), int(right - x), int(bottom - y))
+        return self.click(rule, interval=1)
 
-    def back_summon_main(self):
-        """
-        返回召唤主界面
-        :return:
-        """
-        while 1:
+    def back_summon_main(self, confirm=None, single=None):
+        """只关闭结果、返回召唤主界面，不再进入抽卡。"""
+        deadline = time.monotonic() + 45
+        result_closed = False
+        while time.monotonic() < deadline:
             self.screenshot()
             if self.appear(self.I_BLUE_TICKET):
-                break
-            if self.appear_then_click(self.I_UI_BACK_BLUE):
+                return
+            if confirm is not None:
+                button = next((rule for rule in (confirm, self.I_SM_CONFIRM_2) if self.appear(rule)), None)
+                if button is not None:
+                    if self.click(button, interval=1):
+                        result_closed = True
+                    continue
+                if self.appear(single):
+                    # 出结果前等待动画，关闭结果后若又回到画符页则只点返回。
+                    if not result_closed:
+                        time.sleep(0.3)
+                        continue
+                elif self._click_summon_continue():
+                    result_closed = True
+                    continue
+            if self.appear_then_click(self.I_UI_BACK_BLUE, interval=1):
                 continue
-            if self.appear_then_click(self.I_UI_BACK_YELLOW):
+            if self.appear_then_click(self.I_UI_BACK_YELLOW, interval=1):
                 continue
-
+            time.sleep(0.3)
+        raise GameStuckError('[召唤] 结果页未能返回召唤主界面')

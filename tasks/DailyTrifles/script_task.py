@@ -197,12 +197,22 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
         self.goto_page(page_summon)
         config = self.config.daily_trifles.trifles_config
         if config.summon_type == SummonType.default:
-            self.summon_one(draw_mystery_pattern=config.draw_mystery_pattern)
-            self.check_time()
-        elif config.summon_type == SummonType.recall:
-            self.summon_recall()
-        self.back_summon_main()
-        self.config.daily_trifles.done_record.summon_dt = datetime.now()
+            issued = self.summon_one(draw_mystery_pattern=config.draw_mystery_pattern)
+        else:
+            issued = self.summon_recall()
+        if issued:
+            # 先记下已发起的单抽，避免结果页超时重进任务时重复耗票。
+            self.config.daily_trifles.done_record.summon_dt = datetime.now()
+            if config.summon_type == SummonType.default:
+                self.check_time()
+            self.config.save()
+            logger.info('[每日琐事] 已发起一次召唤，等待结果页返回')
+            if config.summon_type == SummonType.default:
+                self.back_summon_main(self.I_SM_CONFIRM, self.I_ONE_TICKET)
+            else:
+                self.back_summon_main(self.I_RECALL_SM_CONFIRM, self.I_RECALL_ONE_TICKET)
+        else:
+            self.back_summon_main()
 
     def check_time(self):
         config = self.config.daily_trifles.trifles_config
@@ -218,14 +228,9 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
         else:
             # 如果还是在同一月份，则没必要再绘制神秘图案
             config.draw_mystery_pattern = False
-        self.config.save()
 
-    def summon_recall(self):
-        """
-        确保在召唤界面,每日召唤一次
-        召唤结束后回到 召唤主界面
-        :return:
-        """
+    def summon_recall(self) -> bool:
+        """选择今忆分组后只提交一次召唤。"""
         list = [self.O_SELECT_SM2, self.O_SELECT_SM3, self.O_SELECT_SM4]
         count = 0
         while True:
@@ -248,55 +253,9 @@ class ScriptTask(GameUi, Summon, DailyTriflesAssets):
                 break
             if count >= 3:
                 self.config.notifier.push(title='今忆召唤抽卡失败', content='每日任务,今忆召唤抽卡失败!!!')
-                return
+                return False
 
-        logger.info('[每日琐事] 开始今忆召唤')
-        self.wait_until_appear(self.I_RECALL_TICKET)
-        while True:
-            ticket_info = self.O_RECALL_TICKET_AREA.ocr(self.device.image)
-            # 处理 None 和空字符串
-            if ticket_info is None or ticket_info == '':
-                ticket_info = 0
-            else:
-                # 使用正则表达式提取字符串中的数字
-                match = re.search(r'\d+', ticket_info)
-                if match:
-                    ticket_info = int(match.group())
-                else:
-                    logger.warning(f'[每日琐事] 无效的票数识别结果: {ticket_info}，应为数字字符串')
-                    ticket_info = 0  # 将无效值设置为默认值 0
-            if ticket_info <= 0:
-                logger.warning('[每日琐事] 没有今忆召唤票')
-                return
-            # 某些情况下滑动异常
-            self.S_RANDOM_SWIPE_1.name = 'S_RANDOM_SWIPE'
-            self.S_RANDOM_SWIPE_2.name = 'S_RANDOM_SWIPE'
-            self.S_RANDOM_SWIPE_3.name = 'S_RANDOM_SWIPE'
-            self.S_RANDOM_SWIPE_4.name = 'S_RANDOM_SWIPE'
-            while 1:
-                self.screenshot()
-                if self.appear(self.I_RECALL_ONE_TICKET):
-                    break
-                if self.appear_then_click(self.I_RECALL_TICKET, interval=1):
-                    continue
-
-            # 画一张票
-            sleep(1)
-            while 1:
-                self.screenshot()
-                if self.appear(self.I_RECALL_SM_CONFIRM, interval=0.6):
-                    self.ui_click_until_disappear(self.I_RECALL_SM_CONFIRM)
-                    break
-                if self.appear(self.I_SM_CONFIRM_2, interval=0.6):
-                    self.ui_click_until_disappear(self.I_SM_CONFIRM_2)
-                    break
-                if self.appear(self.I_RECALL_ONE_TICKET, interval=1):
-                    # 某些时候会点击到 “语言召唤”
-                    if self.appear_then_click(self.I_UI_CANCEL, interval=0.8):
-                        continue
-                    self.summon()
-                    continue
-            logger.info('[每日琐事] 单次召唤成功')
+        return self._draw_one(self.I_RECALL_TICKET, self.O_RECALL_TICKET_AREA, self.I_RECALL_ONE_TICKET)
 
     def run_guild_donate(self):
         logger.hr('阴阳寮捐赠', 2)

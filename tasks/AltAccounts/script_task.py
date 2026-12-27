@@ -10,6 +10,7 @@ from module.logger import logger
 from module.base.timer import Timer
 from module.notify.notify import Notifier
 from tasks.AreaBoss.script_task import ScriptTask as AreaBossScriptTask
+from tasks.AltAccounts.config import AltAccountInfo
 from tasks.AltAccounts.costume_auto import AltAccountsCostumeManager
 from tasks.Component.SwitchAccount.switch_account import SwitchAccount
 from tasks.Component.SwitchAccount.switch_account_config import AccountInfo
@@ -239,7 +240,7 @@ class ScriptTask(GameUi):
                     conf.update_account_complete_time(accountInfo, kind='scan')
             if daily_due:
                 try:
-                    self._run_daily_trifles()
+                    self._run_daily_trifles(accountInfo)
                     logger.info('[小号轮换] %s 每日琐事完成', accountInfo.character)
                 except RequestHumanTakeover:
                     raise
@@ -474,11 +475,16 @@ class ScriptTask(GameUi):
             return False
         return accountInfo.courtyard_evening_time.date() != datetime.now().date()
 
-    def _run_daily_trifles(self):
-        """以独立配置节运行每日琐事：每个小号各自重置当日完成记录"""
+    def _run_daily_trifles(self, account: AltAccountInfo):
+        """每个小号单独保存已发起的召唤，其他完成记录仍使用临时副本。"""
         section = self.config.daily_trifles.model_copy(deep=True)
-        section.done_record = DoneRecord()
-        proxy = _ConfigSectionProxy(self.config, {'daily_trifles': section})
+        section.done_record = DoneRecord(summon_dt=account.daily_summon_dt)
+
+        def save():
+            account.daily_summon_dt = section.done_record.summon_dt
+            self.config.save()
+
+        proxy = _ConfigSectionProxy(self.config, {'daily_trifles': section, 'save': save})
         task = _InnerDailyTrifles(config=proxy, device=self.device)
         self._attach_costume_probe(task, ('main', 'courtyard_affair'))
         task.run()
