@@ -123,10 +123,10 @@ class GeneralBattleAssets:
 
 
 	# 多边形散点规则
-	# 奖励详情先点右下空白，避开物品、福袋、加成和地鬼按钮
-	C_REWARD_DETAIL_RIGHT = RuleScatter(roi_front=(930,530,147,81), roi_back=(930,530,147,81), polygon=[(944, 548), (980, 530), (1050, 530), (1076, 548), (1070, 600), (1010, 610), (941, 603), (930, 575)], focus_count=2, functional=False, name="reward_detail_right")
-	# 详情仍在时改点左侧空白，避开左下统计、加成和御魂记录
-	C_REWARD_DETAIL_LEFT = RuleScatter(roi_front=(110,452,126,149), roi_back=(110,452,126,149), polygon=[(116, 465), (161, 452), (192, 468), (198, 528), (235, 550), (226, 591), (166, 600), (110, 584)], focus_count=2, functional=False, name="reward_detail_left")
+	# 奖励详情右下空白，避开详情卡、两排物品和福袋
+	C_REWARD_DETAIL_RIGHT = RuleScatter(roi_front=(810,455,435,218), roi_back=(810,455,435,218), polygon=[(820, 485), (862, 455), (1194, 455), (1237, 479), (1244, 581), (1222, 645), (1160, 672), (904, 668), (827, 632), (810, 566)], focus_count=2, functional=False, name="reward_detail_right")
+	# 奖励详情左侧空白，避开头像栏、奖励格和左下控件
+	C_REWARD_DETAIL_LEFT = RuleScatter(roi_front=(28,142,389,460), roi_back=(28,142,389,460), polygon=[(44, 164), (80, 142), (176, 142), (208, 174), (212, 397), (241, 451), (381, 457), (416, 486), (410, 523), (292, 535), (276, 584), (239, 601), (74, 601), (36, 560), (28, 329)], focus_count=2, functional=False, name="reward_detail_left")
 
 
 	# Image Rule Assets

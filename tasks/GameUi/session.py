@@ -31,6 +31,7 @@ class NavigatorSession:
     unknown_close_history: list[str] = field(default_factory=list)
     last_enter_success_page_key: str | None = None
     last_leave_failure_transition: Transition | None = None
+    reward_detail_left_first: bool = False
 
     def bootstrap(self, pages: list[Page]) -> None:
         """使用静态页面定义初始化当前 session。

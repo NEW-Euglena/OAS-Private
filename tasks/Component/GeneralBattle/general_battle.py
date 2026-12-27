@@ -126,6 +126,7 @@ class BattleContext:
     # 结算、奖励和未知页交替识别时共享详情弹窗的关闭时限。
     reward_detail_timer: Timer | None = None
     reward_detail_attempts: int = 0
+    reward_detail_left_first: bool = False
     # 当前调用是否已进入快速退出路径；该状态只在本次调用内有效。
     quick_exit: bool = False
     # quick_exit 的退出按钮等待窗口；用于容忍页面尚未加载完成时的短暂失败。
@@ -770,7 +771,7 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         if fortune:
             self.click(self.I_SOUL_FORTUNE_CLOSE, interval=1.0)
             return True
-        if click_reward_detail_close(self, context.reward_detail_attempts):
+        if click_reward_detail_close(self, context, context.reward_detail_attempts):
             context.reward_detail_attempts += 1
         # 限频中或已点完三个位置也要等下一帧，不能穿透详情点击底层。
         return True

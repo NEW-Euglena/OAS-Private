@@ -2,6 +2,7 @@
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -36,13 +37,18 @@ class ScreenshotReplayTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             path = Path(directory) / '奖励详情.png'
             cv2.imencode('.png', cv2.cvtColor(image, cv2.COLOR_RGB2BGR))[1].tofile(path)
-            events = Replay(read_image(path) for _ in range(4)).run()
-        self.assertEqual(events[1::2], [
-            '第 1 帧 点击 reward_detail_close (930, 530, 147, 81)',
-            '第 2 帧 点击 reward_detail_close (110, 452, 126, 149)',
-            '第 3 帧 点击 reward_detail_close (560, 688, 160, 16)',
-            '第 4 帧 停止尝试关闭详情',
-        ])
+            left, right = (28, 142, 389, 460), (810, 455, 435, 218)
+            for left_first in (True, False):
+                with self.subTest(left_first=left_first), patch.object(ui, 'random') as rng:
+                    rng.choice.return_value = left_first
+                    events = Replay(read_image(path) for _ in range(4)).run()
+                    first, second = (left, right) if left_first else (right, left)
+                    self.assertEqual(events[1::2], [
+                        f'第 1 帧 点击 reward_detail_close {first}',
+                        f'第 2 帧 点击 reward_detail_close {second}',
+                        '第 3 帧 点击 reward_detail_close (560, 688, 160, 16)',
+                        '第 4 帧 停止尝试关闭详情',
+                    ])
 
     def test_unknown_image_never_clicks(self):
         self.assertEqual(Replay([frame()]).run(), ['第 1 帧 未命中支持的页面'])

@@ -491,10 +491,13 @@ def reward_details_visible(task) -> bool:
     return any(task.appear(rule) for rule in rules)
 
 
-def click_reward_detail_close(task, attempts: int) -> bool:
-    """每次确认详情仍在时只点一次，依次用右下、左侧和底部继续区。"""
-    regions = (GeneralBattleAssets.C_REWARD_DETAIL_RIGHT, GeneralBattleAssets.C_REWARD_DETAIL_LEFT,
-               GeneralBattleAssets.C_BATTLE_STATE_CONTINUE)
+def click_reward_detail_close(task, state, attempts: int) -> bool:
+    """首次随机选边，详情仍在时换到另一侧，最后尝试底部继续区。"""
+    if attempts == 0:
+        state.reward_detail_left_first = random.choice((True, False))
+    left, right = GeneralBattleAssets.C_REWARD_DETAIL_LEFT, GeneralBattleAssets.C_REWARD_DETAIL_RIGHT
+    sides = (left, right) if state.reward_detail_left_first else (right, left)
+    regions = (*sides, GeneralBattleAssets.C_BATTLE_STATE_CONTINUE)
     if attempts >= len(regions):
         return False
     # 基础点击按名称限频。切换区域也要等待同一间隔，且不能改动原规则。
@@ -506,7 +509,7 @@ def click_reward_detail_close(task, attempts: int) -> bool:
 def close_navigation_reward_details(task) -> bool:
     """奖励页入口与未知页共用导航重试记录，限频未点击时不计次数。"""
     history = task.navigator.unknown_close_history
-    if len(history) >= 6 or not click_reward_detail_close(task, history.count('reward_details')):
+    if len(history) >= 6 or not click_reward_detail_close(task, task.navigator, history.count('reward_details')):
         return False
     task._record_unknown_close_event('reward_details')
     return True

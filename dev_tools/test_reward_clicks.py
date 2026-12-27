@@ -73,7 +73,9 @@ class RewardClickTests(unittest.TestCase):
     def test_recheck_across_pages_preserves_throttle_and_timeout(self):
         t, ctx = self.task, self.context
         t.appear.side_effect = lambda rule: rule is t.I_END_FIX_2
-        with patch('module.base.timer.time.time', return_value=100) as now:
+        with patch('module.base.timer.time.time', return_value=100) as now, \
+                patch('tasks.GameUi.default_pages.random') as rng:
+            rng.choice.return_value = False
             t._handle_reward(ctx, None)
             now.return_value = 100.5
             t._handle_result(ctx, None)
@@ -88,6 +90,7 @@ class RewardClickTests(unittest.TestCase):
             now.return_value = 105.1
             with self.assertRaises(GameStuckError):
                 t._handle_reward(ctx, None)
+        rng.choice.assert_called_once_with((True, False))
         first, second, last = [c.kwargs for c in t.device.click.call_args_list]
         self.assertTrue(t.C_REWARD_DETAIL_RIGHT._point_in_polygon(first['x'], first['y']))
         self.assertTrue(t.C_REWARD_DETAIL_LEFT._point_in_polygon(second['x'], second['y']))
@@ -99,26 +102,33 @@ class RewardClickTests(unittest.TestCase):
         ctx.reward_click_timer.reached.assert_not_called()
 
     def test_polygons_clear_item_cards_rewards_and_bottom_controls(self):
-        # 报错截图中详情卡片最下沿约为 400，奖励第二排及其保护边缘到 428。
+        import cv2
+        import numpy as np
+        # 四张报错截图中的金币、鳞片详情卡，左上头像栏和左下统计区。
+        protected = [(769, 12, 356, 392), (891, 12, 359, 336),
+                     (32, 14, 625, 105), (47, 624, 251, 69)]
         for rule in (self.task.C_REWARD_DETAIL_RIGHT, self.task.C_REWARD_DETAIL_LEFT):
-            for x, y in rule.polygon:
-                self.assertTrue(428 < y < 625, (x, y))
-                if rule is self.task.C_REWARD_DETAIL_RIGHT:
-                    self.assertTrue(800 < x < 1093, (x, y))
-                else:
-                    self.assertTrue(100 < x < 260, (x, y))
+            polygon = np.array(rule.polygon, dtype=np.int32)
+            self.assertEqual(cv2.boundingRect(polygon), rule.roi_front)
+            mask = np.zeros((720, 1280), dtype=np.uint8)
+            cv2.fillPoly(mask, [polygon], 1)
+            for x, y, w, h in [*protected, *self.task._reward_exclude_click._excluded]:
+                self.assertFalse(mask[y:y+h, x:x+w].any(), (rule.name, x, y))
 
     def test_closed_popup_never_schedules_a_blind_followup(self):
         t, ctx = self.task, self.context
         t.click = Mock(return_value=True)
         t.appear.side_effect = lambda rule: rule is t.I_END_FIX_1
-        self.assertTrue(t._close_reward_details(ctx))
-        t.appear.side_effect = None
-        self.assertFalse(t._close_reward_details(ctx))
-        t.click.assert_called_once()
-        self.assertIsNone(ctx.reward_detail_timer)
-        t.appear.side_effect = lambda rule: rule is t.I_END_FIX_2
-        self.assertTrue(t._close_reward_details(ctx))
+        with patch('tasks.GameUi.default_pages.random') as rng:
+            rng.choice.side_effect = [True, False]
+            self.assertTrue(t._close_reward_details(ctx))
+            self.assertEqual(t.click.call_args.args[0].polygon, t.C_REWARD_DETAIL_LEFT.polygon)
+            t.appear.side_effect = None
+            self.assertFalse(t._close_reward_details(ctx))
+            t.click.assert_called_once()
+            self.assertIsNone(ctx.reward_detail_timer)
+            t.appear.side_effect = lambda rule: rule is t.I_END_FIX_2
+            self.assertTrue(t._close_reward_details(ctx))
         self.assertEqual(t.click.call_args.args[0].polygon, t.C_REWARD_DETAIL_RIGHT.polygon)
 
     def test_regeneration_preserves_existing_click_rules(self):

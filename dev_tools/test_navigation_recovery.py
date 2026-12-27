@@ -18,7 +18,8 @@ class NavigationRecoveryTests(unittest.TestCase):
         self.assertEqual(task.click.call_args.kwargs, {'interval': 1.5})
         rule, = task.click.call_args.args
         self.assertIsInstance(rule, RuleScatter)
-        self.assertEqual(rule.polygon, GeneralBattle.C_REWARD_DETAIL_RIGHT.polygon)
+        self.assertIn(rule.polygon, (GeneralBattle.C_REWARD_DETAIL_LEFT.polygon,
+                                     GeneralBattle.C_REWARD_DETAIL_RIGHT.polygon))
 
     def setUp(self):
         self.task = t = GameUi.__new__(GameUi)
@@ -68,15 +69,18 @@ class NavigationRecoveryTests(unittest.TestCase):
     def test_navigation_shares_detail_attempts_between_hook_and_unknown(self):
         t = self.task
         t.appear.side_effect = lambda rule: rule is GeneralBattle.I_END_FIX_2
-        self.assertTrue(handle_battle_reward_page(t))
-        self.assertTrue(t.close_unknown_pages())
-        self.assertTrue(t.close_unknown_pages())
-        self.assertFalse(handle_battle_reward_page(t))
-        self.assertFalse(t.close_unknown_pages())
+        with patch('tasks.GameUi.default_pages.random') as rng:
+            rng.choice.return_value = True
+            self.assertTrue(handle_battle_reward_page(t))
+            self.assertTrue(t.close_unknown_pages())
+            self.assertTrue(t.close_unknown_pages())
+            self.assertFalse(handle_battle_reward_page(t))
+            self.assertFalse(t.close_unknown_pages())
+            rng.choice.assert_called_once_with((True, False))
         self.assertEqual(t.navigator.unknown_close_history, ['reward_details'] * 3)
         self.assertEqual([call.args[0].roi_front for call in t.click.call_args_list],
-                         [GeneralBattle.C_REWARD_DETAIL_RIGHT.roi_front,
-                          GeneralBattle.C_REWARD_DETAIL_LEFT.roi_front,
+                         [GeneralBattle.C_REWARD_DETAIL_LEFT.roi_front,
+                          GeneralBattle.C_REWARD_DETAIL_RIGHT.roi_front,
                           GeneralBattle.C_BATTLE_STATE_CONTINUE.roi_front])
         t._execute_action.assert_not_called()
 
