@@ -524,6 +524,8 @@
   "login_back_enable": "跑完切回主力角色",
   "alt_login_back_enable_help": "全部小号跑完后切回下方角色，避免本配置的后续任务登录在小号上",
   "run_area_boss": "地域鬼王",
+  "run_experience_youkai": "经验妖怪",
+  "alt_run_experience_youkai_help": "每个小号每天最多完成两场，第一场结算后会保存进度。沿用「经验妖怪」的御魂和经验加成设置，不改变独立任务的计划时间。",
   "alt_run_area_boss_help": "每个小号登录后挑战地域鬼王；挑战对象与战斗设置在「地域鬼王」配置页设置，各小号共用；0-6 点鬼王未刷新会跳过",
   "run_courtyard_evening": "现世逢魔一键完成",
   "alt_run_courtyard_evening_help": "「现世逢魔」条目 17 点逢魔开启后才出现在庭院事务里；开启后 17 点后的轮换会为每个小号进庭院事务再点一次「一键完成」完成该条目，上午的轮换不执行；需要调度里有一个 17 点后的运行时间点",

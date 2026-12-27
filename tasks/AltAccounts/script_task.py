@@ -16,6 +16,7 @@ from tasks.Component.SwitchAccount.switch_account import SwitchAccount
 from tasks.Component.SwitchAccount.switch_account_config import AccountInfo
 from tasks.DailyTrifles.config import DoneRecord
 from tasks.DailyTrifles.script_task import ScriptTask as DailyTriflesScriptTask
+from tasks.ExperienceYoukai.script_task import ScriptTask as ExperienceYoukaiScriptTask
 from tasks.GameUi.game_ui import GameUi
 from tasks.GameUi.page import page_main, page_mall
 from tasks.RichMan.mall.consignment import Consignment as ConsignmentMixin
@@ -184,12 +185,15 @@ class ScriptTask(GameUi):
                 logger.warning('[小号轮换] 存在未填写角色名的小号条目，跳过')
                 continue
             daily_due = settings.run_daily_trifles and self._daily_not_done(accountInfo)
+            experience_done = (accountInfo.experience_youkai_rounds
+                               if accountInfo.experience_youkai_time.date() == datetime.now().date() else 0)
+            experience_due = settings.run_experience_youkai and experience_done < 2
             weekly_due = settings.run_weekly_trifles and self._weekly_due(accountInfo)
             area_due = settings.run_area_boss and self._area_boss_not_done(accountInfo)
             evening_due = settings.run_courtyard_evening and self._courtyard_evening_not_done(accountInfo)
             consignment_due = settings.run_consignment and self._consignment_due(accountInfo)
             scan_due = settings.run_cooperation_scan and self._cooperation_scan_due(accountInfo)
-            if not daily_due and not weekly_due and not area_due and not evening_due \
+            if not daily_due and not experience_due and not weekly_due and not area_due and not evening_due \
                     and not consignment_due and not scan_due:
                 logger.info('[小号轮换] %s-%s 今日任务已完成，跳过',
                             accountInfo.character, accountInfo.svr)
@@ -254,6 +258,18 @@ class ScriptTask(GameUi):
                         pending_error = e
                 else:
                     conf.update_account_complete_time(accountInfo)
+            if experience_due:
+                try:
+                    if not self._run_experience_youkai(accountInfo, experience_done):
+                        logger.warning('[小号轮换] %s 经验妖怪未完成，保留已结算的场次', accountInfo.character)
+                        had_error = True
+                except RequestHumanTakeover:
+                    raise
+                except Exception as e:
+                    self._report_subtask_error('经验妖怪', accountInfo.character, e)
+                    had_error = True
+                    if pending_error is None:
+                        pending_error = e
             if weekly_due:
                 try:
                     self._run_weekly_trifles()
@@ -488,6 +504,25 @@ class ScriptTask(GameUi):
         task = _InnerDailyTrifles(config=proxy, device=self.device)
         self._attach_costume_probe(task, ('main', 'courtyard_affair'))
         task.run()
+
+    def _run_experience_youkai(self, account: AltAccountInfo, completed: int) -> bool:
+        """沿用独立任务的战斗配置，只保存当前小号的结算进度。"""
+        section = self.config.experience_youkai.model_copy(deep=True)
+        proxy = _ConfigSectionProxy(self.config, {'experience_youkai': section})
+        task = ExperienceYoukaiScriptTask(config=proxy, device=self.device)
+        self._attach_costume_probe(task, ('main', 'shikigami', 'battle'))
+
+        def save_round(number):
+            now = datetime.now()
+            # 两场可能跨零点，新一天只记当天已经结算的场次。
+            if account.experience_youkai_time.date() != now.date():
+                number = 1
+            account.experience_youkai_time = now
+            account.experience_youkai_rounds = number
+            self.config.save()
+            logger.info('[小号轮换] %s 经验妖怪已结算 %s/2 场', account.character, number)
+
+        return task.run_challenges(completed, save_round) and account.experience_youkai_rounds == 2
 
     def _run_weekly_trifles(self):
         """以独立配置节运行每周琐事"""

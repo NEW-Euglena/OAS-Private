@@ -28,6 +28,10 @@ class AltAccountInfo(AccountInfo):
     # 单抽手势发出后立即保存，独立于整轮每日琐事的完成时间。
     daily_summon_dt: DateTime = Field(default=DateTime.fromisoformat("2023-01-01 00:00:00"),
                                      json_schema_extra={'ui_hidden': True})
+    # 每场结算后保存，第二场中断时只补剩余场次。
+    experience_youkai_time: DateTime = Field(default=DateTime.fromisoformat("2023-01-01 00:00:00"),
+                                            json_schema_extra={'ui_hidden': True})
+    experience_youkai_rounds: int = Field(default=0, ge=0, le=2, json_schema_extra={'ui_hidden': True})
     # 本小号上次完成每周琐事的时间，由脚本自动记录用于判断是否需要再次执行
     weekly_complete_time: DateTime = Field(
         default=DateTime.fromisoformat("2023-01-01 00:00:00"),
@@ -60,6 +64,7 @@ class AltAccountsConfig(ConfigBase):
     alt_account_count: int = Field(default=1, ge=1, description='alt_account_count_help')
     # 每个小号登录后是否执行每日琐事（具体项目在「每日琐事」配置页设置）
     run_daily_trifles: bool = Field(default=True, description='alt_run_daily_trifles_help')
+    run_experience_youkai: bool = Field(default=False, description='alt_run_experience_youkai_help')
     # 每个小号登录后是否执行每周琐事（具体项目在「每周琐事」配置页设置）
     run_weekly_trifles: bool = Field(default=True, description='alt_run_weekly_trifles_help')
     # 每周琐事锚定星期：0=周一 … 6=周日；本周未完成且到达该星期后统一执行，错过则本周内补跑
