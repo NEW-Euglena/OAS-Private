@@ -279,6 +279,16 @@ class DraftDuelDeploymentMixin:
             return None
         return order[0]
 
+    def _record_deployment_fallback(self, lineup, index, fallback):
+        """黄叉确认占用后续计划卡时交换两个位置，保留原计划用于统计。"""
+        overrides = self._draft_deployment_overrides
+        target = overrides.get(str(index), lineup[index])
+        for later in range(index + 1, len(lineup)):
+            if overrides.get(str(later), lineup[later]) == fallback:
+                overrides[str(later)] = target
+                break
+        overrides[str(index)] = fallback
+
     def _set_theoretical_deployment(self, lineup, slots):
         self._draft_theoretical_lineup = tuple(lineup)
         overrides = getattr(self, '_draft_deployment_overrides', {})
@@ -303,6 +313,7 @@ class DraftDuelDeploymentMixin:
             self._draft_deploy_clock_wall = None
             self.draft_fielded = ()
             self.draft_deployment_rounds = []
+            self._draft_deployment_overrides = {}
         self._draft_deployment_state = state
         deadline = time.monotonic() + 120
         while time.monotonic() < deadline:
@@ -361,7 +372,7 @@ class DraftDuelDeploymentMixin:
             if not state['lineup']:
                 try:
                     planned = tuple(getattr(self, 'draft_planned_lineup', ())) or self._deployment_plan()
-                    if len(planned) != 3 or not set(planned).issubset(self.draft_selected):
+                    if len(planned) != 3 or len(set(planned)) != 3 or not set(planned).issubset(self.draft_selected):
                         raise ValueError('Invalid theoretical lineup')
                     state['lineup'] = list(planned)
                     self._draft_theoretical_lineup = tuple(planned)
@@ -370,7 +381,8 @@ class DraftDuelDeploymentMixin:
                     logger.warning(f'DraftDuel 阵容不可用：{exc}')
                     return False
             index = state['completed']
-            name = state['lineup'][index]
+            overrides = self._draft_deployment_overrides
+            name = overrides.get(str(index), state['lineup'][index])
             target = self.draft_selected.index(name)
             if pending is None:
                 pending = state['pending'] = dict(index=index, name=name, epoch=self._draft_deploy_epoch,
@@ -396,12 +408,14 @@ class DraftDuelDeploymentMixin:
             elif attempts >= self.DEPLOYMENT_DRAG_LIMIT:
                 if self.appear(self.I_SELECT_ENSURE):
                     fallback = self.draft_selected[selected] if selected is not None else name
-                    if selected is not None:
-                        if not hasattr(self, '_draft_deployment_overrides'):
-                            self._draft_deployment_overrides = {}
-                        self._draft_deployment_overrides[str(index)] = fallback
-                    pending['fallback_name'] = fallback
+                    if any(overrides.get(str(i), state['lineup'][i]) == fallback for i in range(index)):
+                        self._log_deployment_wait(f'黄叉命中已上阵的{fallback}，等待选中状态刷新')
+                        time.sleep(.3)
+                        continue
                     pending['clicked'] = bool(self.appear_then_click(self.I_SELECT_ENSURE, interval=1))
+                    if pending['clicked'] and selected is not None:
+                        self._record_deployment_fallback(state['lineup'], index, fallback)
+                        pending['fallback_name'] = fallback
                     logger.warning(f'DraftDuel {name} 拖动次数已达上限；'
                                    f'黄叉={selected}，上阵记录={fallback}，'
                                    f'已确认={pending["clicked"]}')

@@ -5,6 +5,7 @@ import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
+from tasks.DraftDuel.config import DraftDuel
 from tasks.DraftDuel.script_task import ScriptTask
 from tasks.DraftDuel.strategy import battle_stats
 
@@ -18,9 +19,11 @@ class VictoryStatsChecks(unittest.TestCase):
         patcher.start()
         self.addCleanup(patcher.stop)
         self.owner = object.__new__(ScriptTask)
-        self.owner.config = SimpleNamespace(config_name='MUMU')
+        self.owner.config = SimpleNamespace(config_name='MUMU', draft_duel=DraftDuel(
+            draft_duel_config={'match_mode': '单人'}))
         self.owner.draft_selected = ['莹草', '鬼童丸', '茨木童子', '椒图', '辉夜姬']
         self.owner.draft_fielded = ('莹草', '鬼童丸', '辉夜姬')
+        self.owner.draft_planned_lineup = self.owner.draft_fielded
         self.owner.draft_small_game = 1
         self.owner.draft_finished_small_games = 0
         self.owner.appear = Mock(return_value=True)
@@ -39,7 +42,28 @@ class VictoryStatsChecks(unittest.TestCase):
                            ('O番胜', 0), ('未开启', None), ('9番胜', None)]:
             self.assertEqual(ScriptTask._parse_victory_count(raw), value)
 
+    def test_live_policy_does_not_write_results(self):
+        self.read('0番胜', '0番胜')
+        self.owner.draft_finished_small_games = 1
+        self.owner._record_small_game_stats()
+        self.owner._finalize_round_stats(completed=True)
+        self.assertEqual(self.owner.draft_victory_count, 0)
+        self.assertFalse(self.path.exists())
+
+    def test_yellow_cross_changes_two_slots_without_duplicating_cards(self):
+        self.owner._can_record_stats = Mock(return_value=True)
+        self.owner._draft_deployment_overrides = {}
+        plan = ('洛天依', '百羽凤凰火', '咲耶')
+        self.owner.draft_selected = [*plan, '铃彦姬', '季']
+        self.owner._record_deployment_fallback(plan, 0, plan[1])
+        self.owner._set_theoretical_deployment(plan, (0, 1, 2))
+        self.owner._record_small_game_stats()
+        battle = battle_stats.load()['battles'][0]
+        self.assertEqual(battle['fielded'], [plan[1], plan[0], plan[2]])
+        self.assertEqual(battle['roster_source'], 'planned_with_yellow_cross_fallback')
+
     def test_win_and_loss_update_same_battle_without_duplicates(self):
+        self.owner._can_record_stats = Mock(return_value=True)
         self.read('0番胜', '0番胜')
         self.owner.draft_finished_small_games = 1
         self.owner._record_small_game_stats()
@@ -56,6 +80,7 @@ class VictoryStatsChecks(unittest.TestCase):
         self.assertEqual([r['result'] for r in battle_stats.load()['battles']], ['win', 'loss'])
 
     def test_final_count_is_last_read_not_inferred_from_last_battle(self):
+        self.owner._can_record_stats = Mock(return_value=True)
         self.read('2番胜', '2番胜')
         self.owner.draft_finished_small_games = 1
         self.owner._record_small_game_stats()
@@ -68,6 +93,7 @@ class VictoryStatsChecks(unittest.TestCase):
         self.assertEqual(battle_stats._tally(), {})
 
     def test_failed_ocr_keeps_previous_final_value_without_guessing(self):
+        self.owner._can_record_stats = Mock(return_value=True)
         self.read('2番胜', '2番胜')
         self.owner.draft_finished_small_games = 1
         self.owner._record_small_game_stats()

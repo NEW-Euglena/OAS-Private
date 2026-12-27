@@ -10,22 +10,20 @@ from tasks.DraftDuel.runtime.portrait_match import identify_portrait, locate_por
 
 
 class DeploymentTests(unittest.TestCase):
-    def test_hand_threshold_falls_by_point_zero_five_and_stops_at_first_match(self):
+    def test_hand_threshold_stops_at_first_match(self):
         owner = self.owner('队员')
-        owner.I_HAND_CARD_AREA = SimpleNamespace(threshold=0.65, roi_back=(0, 0, 100, 100))
-        hit = ((10, 20, 30, 40), 0.57)
-        with patch('tasks.DraftDuel.runtime.deployment.locate_portrait',
-                   side_effect=[None, None, hit]) as locate:
-            self.assertEqual(owner._locate_deployment_portrait('head'), hit)
-        self.assertEqual([c.kwargs['threshold'] for c in locate.call_args_list], [.65, .6, .55])
-
-    def test_hand_threshold_never_falls_below_point_five(self):
-        for initial, expected in ((.65, [.65, .6, .55, .5]), (.63, [.63, .58, .53, .5])):
-            owner = self.owner('队长')
-            owner.I_HAND_CARD_AREA = SimpleNamespace(threshold=initial, roi_back=(0, 0, 100, 100))
-            with patch('tasks.DraftDuel.runtime.deployment.locate_portrait', return_value=None) as locate:
-                self.assertIsNone(owner._locate_deployment_portrait('head'))
+        for misses, score, expected in ((0, .87, [.8]), (1, .73, [.8, .7])):
+            hit = ((10, 20, 30, 40), score)
+            with patch('tasks.DraftDuel.runtime.deployment.locate_portrait',
+                       side_effect=[None] * misses + [hit]) as locate:
+                self.assertEqual(owner._locate_deployment_portrait('head'), hit)
             self.assertEqual([c.kwargs['threshold'] for c in locate.call_args_list], expected)
+
+    def test_hand_threshold_never_falls_below_point_seven(self):
+        owner = self.owner('队长')
+        with patch('tasks.DraftDuel.runtime.deployment.locate_portrait', return_value=None) as locate:
+            self.assertIsNone(owner._locate_deployment_portrait('head'))
+        self.assertEqual([c.kwargs['threshold'] for c in locate.call_args_list], [.8, .7])
 
     def test_hand_matching_selects_highest_score_among_multiple_hits(self):
         scores = np.array([[.51, .72, .61], [.65, .89, .55]], dtype=np.float32)
@@ -77,6 +75,35 @@ class DeploymentTests(unittest.TestCase):
         owner._auto_deploy_shikigami = Mock()
         self.assertTrue(owner._deploy_shikigami())
         owner._auto_deploy_shikigami.assert_not_called()
+
+    def test_yellow_cross_does_not_field_an_already_locked_new_card(self):
+        owner = self.owner('队员')
+        owner.draft_selected = ['洛天依', '百羽凤凰火', '咲耶', '石长姬', '言和']
+        owner.draft_planned_lineup = tuple(owner.draft_selected[:3])
+        owner._draft_deployment_overrides = {}
+        owner._save_draft_checkpoint = Mock()
+        owner._sync_draft_state = Mock(return_value=True)
+        owner.appear = lambda rule: rule is not owner._battle_info_rule()
+        owner.appear_then_click = Mock(return_value=True)
+        owner.F_HAND_CARD = Mock(matched_ranges=[(i*100, 510, 50, 30) for i in range(5)])
+        owner.F_FIGHT_SHIKIGAMI_SET = object()
+        owner.runframe = lambda rule: (owner.F_HAND_CARD.matched_ranges if rule is owner.F_HAND_CARD
+                                      else [(i*100, 250, 60, 40) for i in range(6)])
+        owner._draft_deployment_state = {
+            'mode': 'yellow_cross', 'completed': 0, 'next_epoch': 0, 'slots': (3, 4, 5),
+            'pending': dict(index=0, name='洛天依', epoch=0, clicked=False,
+                            drag_attempts=3, last_drag=0, cleared_after_drag=True),
+            'lineup': list(owner.draft_planned_lineup)}
+        owner._update_deployment_clock = lambda: setattr(
+            owner, '_draft_deploy_epoch', owner.appear_then_click.call_count)
+        owner._selected_deployment_card = Mock(side_effect=[1, None, 0, 2])
+        with patch('tasks.DraftDuel.runtime.deployment.time.sleep'):
+            self.assertTrue(owner._deploy_shikigami())
+        self.assertEqual(owner.device.press_and_drag.call_args.args[0], (25, 525))
+        self.assertEqual(owner.draft_fielded, ('百羽凤凰火', '洛天依', '咲耶'))
+        self.assertEqual(owner._draft_theoretical_lineup, ('洛天依', '百羽凤凰火', '咲耶'))
+        self.assertEqual([row['source'] for row in owner.draft_deployment_rounds],
+                         ['yellow_cross_fallback', 'yellow_cross_fallback', 'planned'])
 
     def owner(self, mode):
         owner = object.__new__(ScriptTask)
@@ -130,9 +157,9 @@ class DeploymentTests(unittest.TestCase):
         self.assertGreater(score, .99)
         self.assertIsNone(locate_portrait(head, image, (0, 0, 100, 100)))
 
-    def test_hand_resource_is_image_area_without_template_or_old_frame(self):
+    def test_five_hand_slots_and_portrait_search_area(self):
         from tasks.DraftDuel.assets import DraftDuelAssets
-        self.assertFalse(hasattr(DraftDuelAssets, 'F_HAND_CARD'))
+        self.assertEqual(len(DraftDuelAssets.F_HAND_CARD.roi_ranges), 5)
         self.assertEqual(DraftDuelAssets.I_HAND_CARD_AREA.file, '')
         self.assertEqual(DraftDuelAssets.I_HAND_CARD_AREA.roi_back, (8, 486, 1021, 223))
 
@@ -165,7 +192,11 @@ class DeploymentTests(unittest.TestCase):
     def deployment(self, fail_first=False, ready=True, reset_clock=True, expected=True,
                    missing_top=False, recover_after=None):
         owner = self.owner('队员')
-        owner.draft_named_heads = [(n, n) for n in 'abcde']
+        # 这些用例专门覆盖旧版顶栏校验。当前黄叉上阵由独立回放验证。
+        owner.draft_hand_templates = [(n, n) for n in 'abcde']
+        owner._draft_field_weights = {}
+        owner._save_draft_checkpoint = Mock()
+        owner._deployment_top_matches = Mock(return_value=(False, 0.0))
         owner.draft_selected = list('abcde')
         owner.appear = Mock(side_effect=lambda rule: (
             False if rule is owner._battle_info_rule() else
@@ -210,7 +241,7 @@ class DeploymentTests(unittest.TestCase):
                                tuple(n for n in 'abcde' if n not in owner.draft_fielded)))
             self.assertEqual(tuple(area), tuple(owner.I_HAND_CARD_AREA.roi_back))
             return (0, 500, 80, 160), 0.9
-        def identify(region, heads, **kw):
+        def identify(region):
             if fail_first and not owner.draft_fielded:
                 state['checks'] += 1
                 if recover_after is not None and state['checks'] > recover_after:
@@ -219,13 +250,16 @@ class DeploymentTests(unittest.TestCase):
                     return 'd' if fail_first == 'wrong' else None
                 return 'd'
             return next(n for n in 'abc' if n not in owner.draft_fielded)
+        def recognize(region):
+            actual = identify(region)
+            return actual, .9 if actual else 0.
+        owner._recognize_deployment_portrait = Mock(side_effect=recognize)
         ticks = iter(range(10000))
         with patch('tasks.DraftDuel.runtime.deployment.time.sleep'), \
              patch('tasks.DraftDuel.runtime.deployment.time.monotonic', side_effect=lambda: next(ticks)), \
-             patch('tasks.DraftDuel.runtime.deployment.plan_lineup', return_value=('a', 'b', 'c')), \
-             patch('tasks.DraftDuel.runtime.deployment.identify_portrait', side_effect=identify), \
+             patch('tasks.DraftDuel.strategy.runtime_policy.plan_lineup', return_value=('a', 'b', 'c')), \
              patch('tasks.DraftDuel.runtime.deployment.locate_portrait', side_effect=locate):
-            self.assertEqual(owner._deploy_shikigami(), expected)
+            self.assertEqual(owner._deploy_shikigami_top_legacy(), expected)
         return owner, candidates, state
 
     def test_each_round_confirms_and_excludes_actual_names(self):
@@ -243,7 +277,9 @@ class DeploymentTests(unittest.TestCase):
     def test_unknown_or_wrong_top_confirms_after_three_failures_and_records_actual(self):
         for failure in (True, 'wrong'):
             owner, _, state = self.deployment(fail_first=failure)
-            self.assertEqual(state['confirm_checks'][0], 3)
+            # 顶栏每两张截图取一次最佳匹配，三次失败共需六张图。
+            self.assertEqual(state['confirm_checks'][0], 6)
+            self.assertEqual(owner.device.press_and_drag.call_count, 4 if failure == 'wrong' else 3)
             self.assertEqual(owner.appear_then_click.call_count, 3)
             self.assertEqual(owner.draft_fielded, ('d', 'a', 'b'))
 

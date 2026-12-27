@@ -110,8 +110,9 @@ class DraftCooperationTests(unittest.TestCase):
     def test_draft_session_exchanges_rosters_and_actual_rounds(self):
         a, b = self.exchange_owners()
         self.assertFalse(a._sync_draft_state())
-        self.assertTrue(b._sync_draft_state())
+        self.assertFalse(b._sync_draft_state())  # 队员还没有收到本大轮评分
         self.assertTrue(a._sync_draft_state())
+        self.assertTrue(b._sync_draft_state())
         self.assertEqual(a._draft_session, b._draft_session)
         self.assertEqual(a.draft_peer_picks, tuple(b.draft_selected))
         b.draft_deployment_rounds.append({'round': 1, 'slot': 4, 'name': '座敷童子'})
@@ -128,6 +129,22 @@ class DraftCooperationTests(unittest.TestCase):
         self.assertIn('鬼童丸', a._deployment_plan())
         self.assertIn('座敷童子', b._deployment_plan())
 
+    def test_december_rosters_keep_new_and_original_cards_separate(self):
+        a, b = self.exchange_owners()
+        a.draft_selected = ['洛天依', '言和', '百羽凤凰火', '凤凰火', '石长姬']
+        b.draft_selected = ['咲耶', '大天狗高天铁羽', '大天狗', '笼梦祸津神', '祸津神']
+        a._sync_draft_state()
+        b._sync_draft_state()
+        self.assertTrue(a._sync_draft_state())
+        self.assertTrue(b._sync_draft_state())
+        self.assertEqual(a.draft_peer_picks, tuple(b.draft_selected))
+        self.assertEqual(b.draft_peer_picks, tuple(a.draft_selected))
+        self.assertEqual(len(b._draft_field_weights), 10)
+        self.assertTrue(a._prepare_captain_lineup())
+        self.assertTrue(b._sync_draft_state())
+        self.assertTrue(b._prepare_captain_lineup())
+        self.assertEqual(len(set(a.draft_planned_lineup + b.draft_planned_lineup)), 6)
+
     def test_new_draft_session_rejects_previous_member_state(self):
         a, b = self.exchange_owners()
         a._sync_draft_state()
@@ -139,18 +156,17 @@ class DraftCooperationTests(unittest.TestCase):
         self.assertNotEqual(fresh._draft_session, old_session)
         self.assertFalse(hasattr(fresh, 'draft_peer_picks'))
 
-    def test_both_clients_use_captains_frozen_small_game_weights(self):
+    def test_both_clients_use_captains_frozen_big_round_weights(self):
         a, b = self.exchange_owners()
-        a._sync_draft_state()
-        b._sync_draft_state()
-        a._sync_draft_state()
-        a._begin_small_game()
-        b._begin_small_game()
         with patch('tasks.DraftDuel.strategy.battle_stats._tally', return_value={'莹草': (3, 0)}):
+            self.assertFalse(a._sync_draft_state())
+            self.assertFalse(b._sync_draft_state())
+            self.assertTrue(a._sync_draft_state())
+            self.assertTrue(b._sync_draft_state())
+        with patch('tasks.DraftDuel.strategy.battle_stats._tally', side_effect=AssertionError('重复读取实战统计')):
+            a._begin_small_game()
+            b._begin_small_game()
             self.assertFalse(a._sync_draft_state(require_small_game=True))
-            self.assertFalse(b._sync_draft_state(require_small_game=True))
-            self.assertTrue(a._sync_draft_state(require_small_game=True))
-        with patch('tasks.DraftDuel.strategy.battle_stats._tally', side_effect=AssertionError('live stats')):
             self.assertTrue(b._sync_draft_state(require_small_game=True))
             self.assertTrue(a._sync_draft_state(require_small_game=True))
             self.assertEqual(a._draft_field_weights, b._draft_field_weights)
@@ -169,7 +185,8 @@ class DraftCooperationTests(unittest.TestCase):
         self.assertFalse(a._sync_draft_state(require_small_game=True))
         self.assertEqual(a.draft_peer_rounds, ())
         b._begin_small_game()
-        self.assertFalse(b._sync_draft_state(require_small_game=True))
+        self.assertTrue(b._sync_draft_state(require_small_game=True))
+        self.assertEqual(b.draft_peer_rounds, ())
         self.assertTrue(a._sync_draft_state(require_small_game=True))
         self.assertTrue(b._sync_draft_state(require_small_game=True))
         self.assertEqual(a.draft_peer_picks, tuple(b.draft_selected))

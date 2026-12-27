@@ -110,7 +110,7 @@ class RecoveryChecks(unittest.TestCase):
         owner._select_shikigami = Mock()
         owner._match_battle = Mock(return_value=False)
         owner.set_next_run = Mock()
-        with self.assertRaises(TaskEnd):
+        with patch('tasks.DraftDuel.script_task.require_draft_duel_hours'), self.assertRaises(TaskEnd):
             owner.run()
         owner._restore_draft_checkpoint.assert_not_called()
         owner._detect_draft_phase.assert_not_called()

@@ -27,7 +27,7 @@ class BattleStatsChecks(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / 'DraftDuel' / 'duel_stats.json'
             with patch.object(battle_stats, 'STATS_PATH', path):
-                self.assertEqual(battle_stats.load(), {'battles': []})
+                self.assertEqual(battle_stats.load(), {'battles': [], 'rounds': []})
                 for _ in range(3):
                     battle_stats.record('win', ours=['莹草'], fielded=['莹草'])
                 self.assertEqual(len(battle_stats.load()['battles']), 3)
