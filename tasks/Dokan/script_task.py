@@ -247,7 +247,15 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
             try_start_dokan = self.config.dokan.dokan_config.try_start_dokan
             if not try_start_dokan or self.found_dokan_cnt > 0:  # 未设置开启道馆/已经找过道馆但是没进去则退出
                 raise DokanNotStartedError
-            if self.update_remain_attack_count() <= 0:  # 可挑战次数为<=0,当作道馆成功完成
+            for _ in range(3):
+                remaining = self.update_remain_attack_count()
+                if remaining >= 0:
+                    break
+                sleep(0.5)
+            else:
+                logger.warning('[道馆] 无法确认剩余次数，暂不宣战')
+                raise DokanNotStartedError
+            if remaining == 0:
                 raise DokanFinishedError
             if datetime.now().weekday() == 0:  # NOTE 只在周一尝试建立道馆
                 self.creat_dokan()
@@ -278,6 +286,45 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
         self.goto_page(pages.page_dokan)
         self.attack_priority_selected = True
 
+    def _is_dokan_declared(self) -> bool:
+        """仅接受已选馆或馆内标志，公告可能挡住顶部标题。"""
+        return any(self.appear(rule) for rule in (
+            self.I_RYOU_DOKAN_FOUND_DOKAN, self.I_RYOU_DOKAN_CHECK,
+            self.I_RYOU_DOKAN_GATHERING, self.I_DOKAN_ABANDONED_TOPPA,
+            self.I_RYOU_DOKAN_SHIKIGAMI,
+        ))
+
+    def _confirm_declare_dokan(self) -> bool:
+        """宣战后复核页面，只有明确提示冷却才重试。"""
+        for attempt in range(3):
+            if not self.ui_click_until_appear_or_timeout(
+                    self.I_CENTER_CHALLENGE, self.I_CHALLENGE_ENSURE, timeout=6):
+                return False
+            if not self.ui_click_until_disappear(self.I_CHALLENGE_ENSURE, timeout=5, max_clicks=3):
+                return False
+            for _ in range(8):
+                sleep(0.5)
+                self.screenshot()
+                if self._is_dokan_declared():
+                    return True
+                lines = self.O_DOKAN_MAP.detect_and_ocr(self.device.image)
+                cooldown = next((line.ocr_text for line in lines if '冷却' in (line.ocr_text or '')), '')
+                if cooldown:
+                    break
+            if not cooldown or attempt == 2:
+                return False
+            seconds = re.search(r'(\d+)\s*秒', cooldown)
+            delay = min(65, max(3, int(seconds.group(1)) + 2)) if seconds else 17
+            logger.info(f'[道馆] 宣战冷却，{delay} 秒后复核')
+            self.device.stuck_record_clear()
+            sleep(delay)
+            self.screenshot()
+            if self._is_dokan_declared():
+                return True
+            if not self.appear(self.I_CENTER_CHALLENGE):
+                return False
+        return False
+
     def find_dokan(self, score=4.6):
         """
         寻找符合条件的道馆进行挑战。
@@ -293,12 +340,32 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
         num_fresh = 0
         # 备份一些重要的ROI区域，以便在循环中恢复
         backup = {'i_point_bounty': self.I_RIGHTPAD_POINT_BOUNTY.roi_back,
-                  # 'o_dokan_rightpad_bounty':self.O_DOKAN_RIGHTPAD_BOUNTY.roi,
+                  'o_dokan_rightpad_bounty': self.O_DOKAN_RIGHTPAD_BOUNTY.roi,
+                  'o_dokan_center_people': self.O_DOKAN_CENTER_PEOPLE_NUMBER.roi,
                   'i_point_people_num': self.I_CENTER_POINT_PEOPLE_NUMBER.roi_back}
 
         def restore_roi():
             self.I_RIGHTPAD_POINT_BOUNTY.roi_back = backup['i_point_bounty']
             self.I_CENTER_POINT_PEOPLE_NUMBER.roi_back = backup['i_point_people_num']
+            self.O_DOKAN_RIGHTPAD_BOUNTY.roi = backup['o_dokan_rightpad_bounty']
+            self.O_DOKAN_CENTER_PEOPLE_NUMBER.roi = backup['o_dokan_center_people']
+
+        def declare_selected():
+            restore_roi()
+            if not self._confirm_declare_dokan():
+                logger.warning('[道馆] 未确认宣战成功，本次不扣次数')
+                return False
+            self.config.dokan.attack_count_config.del_attack_count(1, self.config.save)
+            return True
+
+        def clear_selection():
+            for _ in range(3):
+                if not self.appear(self.I_CENTER_CHALLENGE):
+                    return True
+                self.click(self.C_DOKAN_CANCEL_SELECT_DOKAN, interval=1.5)
+                self.wait_animate_stable(self.C_DOKAN_CANCEL_SELECT_DOKAN_CHECK_ANIMATE, interval=0.5, timeout=1.5)
+                self.screenshot()
+            return not self.appear(self.I_CENTER_CHALLENGE)
 
         def find_challengeable(ignore_score=False):
             """
@@ -315,7 +382,7 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
             bounty_list = self.find_all_element(self.I_RIGHTPAD_POINT_BOUNTY, (0, 0, 0, 50))
             logger.info(f'[道馆] 查找到的道馆列表: {bounty_list}')
             # 默认最小分数
-            min_score = 10
+            min_score = float('inf')
             idx_selected = -1
             for idx, item in enumerate(bounty_list):
                 self.device.click_record_clear()
@@ -324,14 +391,13 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
                 # 因此需要在此处多点几次,直到挑战按钮消失,
                 # 又因为出现挑战按钮动画时长较长,因此需要耗时
                 self.screenshot()
-                while self.appear(self.I_CENTER_CHALLENGE):
-                    self.click(self.C_DOKAN_CANCEL_SELECT_DOKAN, interval=1.5)
-                    self.wait_animate_stable(self.C_DOKAN_CANCEL_SELECT_DOKAN_CHECK_ANIMATE, interval=0.5, timeout=1.5)
+                if not clear_selection():
+                    return False
 
                 # 获取赏金金额
                 self.O_DOKAN_RIGHTPAD_BOUNTY.roi = position_offset(item, (0, 0, 100, 0))
                 bounty = self.O_DOKAN_RIGHTPAD_BOUNTY.ocr(self.device.image)
-                tmp = re.search(r'(\d+)', bounty)
+                tmp = re.search(r'(\d+)', bounty or '')
                 if not tmp:
                     logger.warning(f"[道馆] 未识别到赏金，道馆项: {item}，识别赏金: {bounty}")
                     continue
@@ -353,20 +419,16 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
                     self.I_CENTER_POINT_PEOPLE_NUMBER.roi_front,
                     (0, 0, 0, 30))
                 p_num = self.O_DOKAN_CENTER_PEOPLE_NUMBER.detect_text(self.device.image)
-                tmp = re.search(r"(\d+)", p_num)
+                tmp = re.search(r"(\d+)", p_num or '')
                 if not tmp:
                     logger.warning(f"[道馆] 识别结果中未找到防守人数，道馆项={item}，人数={p_num}")
                     continue
                 p_num = float(tmp.group())
+                if p_num <= 0:
+                    logger.warning('[道馆] 防守人数为零，跳过该项')
+                    continue
                 logger.info(f"[道馆] 赏金: {bounty}，人数: {p_num}，系数: {bounty / p_num}")
                 item_score = bounty / p_num
-                if item_score < min_score:
-                    min_score = item_score
-                    idx_selected = idx
-                # 大于系数 或者 系数过小(文字识别错误导致)
-                if item_score > score or item_score < 1.5:
-                    logger.info("[道馆] 点击使挑战按钮消失")
-                    continue
                 if p_num < self.config.dokan.dokan_config.min_people_num:
                     logger.info("[道馆] 防守人数过少")
                     continue
@@ -376,17 +438,25 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
                 # 馆主不是修习等级的
                 if not self.appear(self.I_CENTER_GUANZHU_XIUXI):
                     continue
+                # 最后一轮只放宽系数上限，仍保留人数、赏金和馆主条件。
+                if item_score < 1.5:
+                    continue
+                if item_score < min_score:
+                    min_score = item_score
+                    idx_selected = idx
+                if item_score > score:
+                    continue
                 logger.info(f"[道馆] find_dokan: 赏金: {bounty}，人数: {p_num}，系数: {bounty / p_num}")
                 return True
             # 在所有列表中都没有符合的,且忽略系数限制,那么就选择最低分数的那个,点击显示挑战按钮
-            if ignore_score:
-                x, y, w, h = bounty_list[idx_selected]
-                while 1:
-                    self.screenshot()
-                    if self.appear(self.I_CENTER_CHALLENGE):
-                        return True
-                    self.device.click(x, y)
-                    sleep(0.5)
+            if ignore_score and idx_selected >= 0:
+                # 先收起上一项的挑战按钮，避免误向最后浏览的道馆宣战。
+                if not clear_selection():
+                    return False
+                self.I_RIGHTPAD_POINT_BOUNTY.roi_back = position_offset(
+                    bounty_list[idx_selected], (-10, -10, 20, 20))
+                return self.ui_click_until_appear_or_timeout(
+                    self.I_RIGHTPAD_POINT_BOUNTY, self.I_CENTER_CHALLENGE, interval=1.5, timeout=8)
             return False
 
         while num_fresh < self.config.dokan.dokan_config.find_dokan_refresh_count:
@@ -394,30 +464,29 @@ class ScriptTask(GameUi, SwitchSoul, GeneralBattle, DokanAssets):
                 sleep(3)
                 if find_challengeable():
                     logger.info("[道馆] 找到可挑战的道馆")
-                    self.ui_click(self.I_CENTER_CHALLENGE, self.I_CHALLENGE_ENSURE, interval=1)
-                    self.ui_click_until_disappear(self.I_CHALLENGE_ENSURE, interval=1)
-                    # 更新可挑战次数
-                    self.config.dokan.attack_count_config.del_attack_count(1, self.config.save)
-                    # 恢复初始位置信息,防止下次使用出错
-                    restore_roi()
-                    return True
+                    return declare_selected()
                 # 滑动道馆列表
                 self.swipe(self.S_DOKAN_LIST_UP)
             # 恢复初始位置信息,防止下次使用出错
             restore_roi()
             logger.info("=========刷新道馆列表=========")
-            self.ui_click(self.C_DOKAN_REFRESH, self.I_REFRESH_ENSURE, interval=1)
-            self.ui_click_until_disappear(self.I_REFRESH_ENSURE, interval=1)
+            self.screenshot()
+            if not clear_selection() or not self.appear(self.I_RYOU_DOKAN_FINDING_DOKAN):
+                return False
+            if not self.ui_click_until_appear_or_timeout(
+                    self.C_DOKAN_REFRESH, self.I_REFRESH_ENSURE, interval=1, timeout=6):
+                logger.warning("[道馆] 未出现刷新确认，停止选馆")
+                return False
+            if not self.ui_click_until_disappear(self.I_REFRESH_ENSURE, interval=1, timeout=6, max_clicks=3):
+                logger.warning("[道馆] 刷新确认未完成，停止选馆")
+                return False
             logger.info("[道馆] 刷新完成")
             num_fresh += 1
         # 刷新次数用完,仍未找到符合条件的道馆,选择当前列表(约4个)中系数最低的
         if find_challengeable(ignore_score=True):
-            logger.warning("[道馆] 未找到可挑战的道馆，随机选择一个")
-            self.ui_click(self.I_CENTER_CHALLENGE, self.I_CHALLENGE_ENSURE, interval=1)
-            self.ui_click_until_disappear(self.I_CHALLENGE_ENSURE, interval=1)
-            # 更新可挑战次数
-            self.config.dokan.attack_count_config.del_attack_count(1, self.config.save)
-            return True
+            logger.info('[道馆] 刷新次数用完，复核最终选择')
+            return declare_selected()
+        restore_roi()
         return False
 
     def creat_dokan(self):
