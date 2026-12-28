@@ -21,10 +21,19 @@
     "itemName": "sp_buy_low",
     "imageName": "special_sp_buy_low.png",
     "roiFront": "176,148,144,108",
-    "roiBack": "128,142,902,449",
+    "roiBack": "128,120,902,471",
     "method": "Template matching",
     "threshold": 0.8,
     "description": "购买低级盘"
+  },
+  {
+    "itemName": "sp_low_sold_out",
+    "imageName": "special_sp_low_sold_out.png",
+    "roiFront": "422,347,92,178",
+    "roiBack": "128,85,902,525",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "description": "百物式盘已售罄"
   },
   {
     "itemName": "sp_swipe_check",

@@ -26,28 +26,42 @@ class Special(Buy, MallNavbar):
             logger.warning('[大富翁-杂货铺] 进入特殊商店失败')
             return
         # 向下滑找到购买的物品
-        totem_bought, medium_bought, low_bought = False, False, False
+        totem_bought, medium_bought, low_handled = False, False, False
+        verify_low = False
+        verify_swipes = 0
         while 1:
             self.screenshot()
+            if (verify_low or (not low_handled and con.low_bondling_discs > 0)) and self.appear(self.I_SP_LOW_SOLD_OUT):
+                logger.info('[大富翁-杂货铺] 百物式盘已售罄')
+                low_handled = True
+                verify_low = False
             if not totem_bought and self.appear(self.I_SP_BUY_TOTEM):
                 self._special_totom(con.totem_pass)
                 totem_bought = True
             if not medium_bought and self.appear(self.I_SP_BUY_MEDIUM):
                 self._special_medium(con.medium_bondling_discs)
                 medium_bought = True
-            if not low_bought and self.appear(self.I_SP_BUY_LOW):
-                self._special_low(con.low_bondling_discs)
-                low_bought = True
+            if not low_handled and self.appear(self.I_SP_BUY_LOW):
+                verify_low = self._special_low(con.low_bondling_discs)
+                low_handled = True
+                if verify_low:
+                    # 领完奖励可能回到列表顶部，重新截图后只核对百物式盘，不再购买它。
+                    continue
 
-            if totem_bought and medium_bought and low_bought:
-                logger.info('[大富翁-杂货铺] 所有商品已购买完成')
+            if not verify_low and totem_bought and medium_bought and low_handled:
+                logger.info('[大富翁-杂货铺] 所有商品已处理完成')
                 break
-            if self.appear(self.I_SP_SWIPE_CHECK):
+            if verify_low and verify_swipes >= 6:
+                logger.warning('[大富翁-杂货铺] 未确认百物式盘售罄，停止查找，不再购买')
+                break
+            if not verify_low and self.appear(self.I_SP_SWIPE_CHECK):
                 # 如果滑动到底了
                 logger.info('[大富翁-杂货铺] 已滑动到底部')
                 break
 
             if self.swipe(self.S_SP_DOWN, interval=2):
+                if verify_low:
+                    verify_swipes += 1
                 time.sleep(2)
 
     def _special_totom(self, totem_pass: bool):
@@ -109,43 +123,25 @@ class Special(Buy, MallNavbar):
             self.buy_more(self.I_SP_BUY_MEDIUM, buy_res_number)
             time.sleep(0.5)
 
-    def _special_low(self, buy_number: int = 10):
-        """
-        购买低级盘，要求必须下滑出现低级盘
-        :return:
-        """
+    def _special_low(self, buy_number: int = 10) -> bool:
+        """百物式盘每批最多 50 个，每周 100 个。买完剩余额度后返回 True，交给列表核对售罄。"""
         logger.hr('购买低级盘', 3)
         if buy_number <= 0:
             logger.info('[大富翁-杂货铺] 购买低级盘未启用')
-            return
-        # 检查剩余数量
+            return False
         remain_number = self._special_check_remain(self.I_SP_BUY_LOW)
-        if remain_number < buy_number:
-            logger.warning(f'[大富翁-杂货铺] 低级盘剩余数量不足: {remain_number}')
-            if remain_number <= 0:
-                logger.warning('[大富翁-杂货铺] 低级盘剩余数量为 0')
-                return
-            buy_number = remain_number
-        # 用金币买的没必要再检查金币
-        # 购买 , 低级级盘一次最多购买20个
-        buy_max = 20
+        if not 0 < remain_number <= 100:
+            logger.warning(f'[大富翁-杂货铺] 百物式盘剩余数量为零或识别异常: {remain_number}')
+            return False
+        buy_number = min(buy_number, remain_number)
         logger.info(f'[大富翁-杂货铺] 购买数量: {buy_number}')
-        if buy_number >= buy_max:
-            buy_cycles_number = buy_number // buy_max
-            buy_res_number = buy_number % buy_max
-        else:
-            buy_cycles_number = None
-            buy_res_number = buy_number
-        if buy_cycles_number:
-            for i in range(buy_cycles_number):
-                ret = self.buy_more(self.I_SP_BUY_LOW)
-                # 溢出了就不买了
-                if ret is not None and not ret:
-                    break
-                time.sleep(0.5)
-        if buy_res_number:
-            self.buy_more(self.I_SP_BUY_LOW, buy_res_number)
+        for offset in range(0, buy_number, 50):
+            number = min(50, buy_number - offset)
+            if not self.buy_more(self.I_SP_BUY_LOW, None if number == 50 else number):
+                logger.warning('[大富翁-杂货铺] 百物式盘购买未成功，停止后续批次')
+                return False
             time.sleep(0.5)
+        return buy_number == remain_number
 
     def _special_check_remain(self, target: RuleImage):
         """

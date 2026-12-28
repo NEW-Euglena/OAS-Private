@@ -305,7 +305,9 @@ class RichManAssets:
 	# 购买中级盘 
 	I_SP_BUY_MEDIUM = RuleImage(roi_front=(392,150,150,108), roi_back=(144,113,908,501), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/special/special_sp_buy_medium.png")
 	# 购买低级盘 
-	I_SP_BUY_LOW = RuleImage(roi_front=(176,148,144,108), roi_back=(128,142,902,449), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/special/special_sp_buy_low.png")
+	I_SP_BUY_LOW = RuleImage(roi_front=(176,148,144,108), roi_back=(128,120,902,471), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/special/special_sp_buy_low.png")
+	# 百物式盘已售罄
+	I_SP_LOW_SOLD_OUT = RuleImage(roi_front=(422,347,92,178), roi_back=(128,85,902,525), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/special/special_sp_low_sold_out.png")
 	# 判断是否滑动到底 
 	I_SP_SWIPE_CHECK = RuleImage(roi_front=(900,164,42,61), roi_back=(173,144,840,379), threshold=0.8, method="Template matching", file="./tasks/RichMan/mall/special/special_sp_swipe_check.png")
 
