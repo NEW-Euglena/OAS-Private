@@ -4,12 +4,47 @@ import time
 from module.logger import logger
 from tasks.DraftDuel.config import DraftMatchMode
 from tasks.DraftDuel.strategy import battle_stats
+from tasks.Component.GeneralBattle.assets import GeneralBattleAssets
 from tasks.Component.GeneralInvite.general_invite import CONTINUE_INVITE_RETRY_SECONDS
 from tasks.GameUi.default_pages import page_reward, random_click
 
 
 class DraftDuelBattleMixin:
     BATTLE_END_ABSENCE = 2.0
+
+    def _clear_draft_overlay(self, rule, button, *, wait, interval, timeout, max_clicks):
+        """大厅可能透过遮罩露出。限次点击并用新截图确认遮罩消失。"""
+        if not self.appear(rule):
+            return True
+        start = time.monotonic()
+        next_click = start + wait
+        clicks = 0
+        while True:
+            now = time.monotonic()
+            if now - start >= timeout:
+                logger.warning(f'协同对弈 {rule.name} 未消失，已点击 {clicks} 次')
+                return False
+            if now >= next_click and clicks < max_clicks:
+                self.click(button)
+                clicks += 1
+                next_click = now + interval
+            self.device.stuck_record_clear()
+            time.sleep(0.3)
+            self.screenshot()
+            if not self.appear(rule):
+                return True
+
+    def _clear_final_banner(self, wait=12.0, timeout=30.0, max_clicks=3):
+        """先等番胜横幅自行消失，必要时只点顶部空白区。"""
+        return self._clear_draft_overlay(
+            self.I_DRAFT_FINAL_BANNER, GeneralBattleAssets.C_RANDOM_TOP,
+            wait=wait, interval=3.0, timeout=timeout, max_clicks=max_clicks)
+
+    def _clear_reward_page(self, timeout=30.0, max_clicks=3):
+        """福袋展示页只点底部的继续提示文字。"""
+        return self._clear_draft_overlay(
+            self.I_DRAFT_REWARD_POUCH, GeneralBattleAssets.C_BATTLE_STATE_CONTINUE,
+            wait=0, interval=2.0, timeout=timeout, max_clicks=max_clicks)
 
     def _click_draft_settlement_continue(self):
         """Only captain sends the next invitation; member dismisses and waits."""
@@ -96,6 +131,8 @@ class DraftDuelBattleMixin:
                         deadline = now + 120
                         self._save_draft_checkpoint('settlement')
                 if settling:
+                    if not self._clear_final_banner() or not self._clear_reward_page():
+                        return None
                     pages = (self.I_DRAFT_SHARE, self.I_FIGHT_RESULT)
                     if self.appear(self.I_FIGHT_STATISTIC):
                         if self._read_statistic_result() is not None:

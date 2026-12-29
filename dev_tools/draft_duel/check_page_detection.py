@@ -1,7 +1,11 @@
 """协同对弈页面主标志遮挡时的备用识别检查，不连接设备。"""
+import json
 import unittest
+from copy import deepcopy
 from itertools import combinations
+from pathlib import Path
 from unittest.mock import Mock
+import numpy as np
 
 from tasks.DraftDuel.script_task import ScriptTask
 
@@ -17,6 +21,24 @@ class PageDetectionTests(unittest.TestCase):
         owner = self.owner(ScriptTask.I_POST_DRAFT_SELECT)
         self.assertTrue(owner._is_draft_selection_page())
         owner.appear.assert_called_once_with(owner.I_POST_DRAFT_SELECT)
+
+    def test_final_overlay_assets_match_in_front_of_lobby(self):
+        data = json.loads(Path('tasks/DraftDuel/draft/image.json').read_text(encoding='utf-8'))
+        lobby = deepcopy(ScriptTask.I_WAIT_FIGHT_LOBBY)
+        for rule in (deepcopy(ScriptTask.I_DRAFT_FINAL_BANNER), deepcopy(ScriptTask.I_DRAFT_REWARD_POUCH)):
+            spec = next(item for item in data if item['itemName'] == rule.name.lower())
+            self.assertEqual(spec['imageName'], Path(rule.file).name)
+            self.assertEqual(spec['roiBack'], ','.join(map(str, rule.roi_back)))
+            self.assertEqual(spec['roiFront'], ','.join(map(str, rule.roi_front)))
+            frame = np.zeros((720, 1280, 3), dtype=np.uint8)
+            x, y, w, h = lobby.roi_front
+            frame[y:y+h, x:x+w] = lobby.image
+            self.assertFalse(rule.template_match(frame))
+            x, y, w, h = rule.roi_front
+            frame[y+2:y+h+2, x-2:x+w-2] = rule.image
+            self.assertTrue(lobby.template_match(frame))
+            self.assertTrue(rule.template_match(frame))
+            self.assertEqual(rule.roi_front[:2], [x-2, y+2])
 
     def test_any_two_selection_buttons_are_enough(self):
         buttons = (ScriptTask.I_SELECT_1, ScriptTask.I_SELECT_2, ScriptTask.I_SELECT_3)

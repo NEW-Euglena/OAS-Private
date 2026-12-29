@@ -40,6 +40,23 @@ class MatchmakingTests(unittest.TestCase):
         owner.prepare_battle_cooperation.assert_not_called()
         owner.appear_then_click.assert_called_once_with(owner.I_LOBBY_BATTLE, interval=1)
 
+    def test_stuck_reward_prevents_invitation(self):
+        owner = object.__new__(ScriptTask)
+        owner.device = Mock()
+        owner.screenshot = Mock()
+        owner.appear = lambda rule: rule in (owner.I_WAIT_FIGHT_LOBBY, owner.I_DRAFT_REWARD_POUCH,
+                                             owner.I_EMPTY_TEAMMATE)
+        owner.click = Mock()
+        owner.appear_then_click = Mock()
+        owner.set_next_run = Mock()
+        with patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=range(0, 100, 5)), \
+                patch('tasks.DraftDuel.runtime.invitation.time.sleep'), \
+                self.assertRaisesRegex(TaskEnd, '遮罩未清除'):
+            owner._invite_teammate()
+        owner.appear_then_click.assert_not_called()
+        self.assertEqual(owner.click.call_count, 3)
+        owner.set_next_run.assert_called_once_with(task='DraftDuel', success=False, finish=False)
+
     def test_captain_invites_and_waits_before_starting(self):
         owner = self.owner(DraftMatchMode.CAPTAIN)
         self.assertTrue(ScriptTask._enter_matchmaking(owner))

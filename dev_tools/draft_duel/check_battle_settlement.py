@@ -92,6 +92,28 @@ class BattleSettlementTests(unittest.TestCase):
         owner.click.assert_not_called()
         owner._observe_duel_lobby.assert_called_once()
 
+    def test_banner_and_reward_must_clear_before_lobby(self):
+        a, lobby = ScriptTask, ScriptTask.I_WAIT_FIGHT_LOBBY
+        owner, phase = self.play([[GeneralBattleAssets.I_BATTLE_INFO], [], [],
+                                  [lobby, a.I_DRAFT_FINAL_BANNER],
+                                  [lobby, a.I_DRAFT_REWARD_POUCH, GeneralBattleAssets.I_REWARD],
+                                  [lobby]])
+        self.assertEqual(phase, 'lobby')
+        self.assertEqual(owner.screenshot.call_count, 6)
+        owner.click.assert_called_once_with(GeneralBattleAssets.C_BATTLE_STATE_CONTINUE)
+        owner._observe_duel_lobby.assert_called_once()
+        self.assertEqual(owner.draft_finished_small_games, 1)
+
+    def test_stuck_overlay_never_advances_the_round(self):
+        for overlay in (ScriptTask.I_DRAFT_FINAL_BANNER, ScriptTask.I_DRAFT_REWARD_POUCH):
+            with self.subTest(overlay=overlay.name):
+                frames = [[ScriptTask.I_WAIT_FIGHT_LOBBY, overlay]] * 8
+                owner, phase = self.play([[GeneralBattleAssets.I_BATTLE_INFO], [], []] + frames, advance=5)
+                self.assertIsNone(phase)
+                self.assertEqual(owner.click.call_count, 3)
+                owner._observe_duel_lobby.assert_not_called()
+                self.assertFalse(getattr(owner, '_draft_end_recorded', False))
+
     def test_marker_returns_during_settlement_wait_without_duplicate_end(self):
         battle = GeneralBattleAssets.I_BATTLE_INFO
         owner, phase = self.play([[battle], [], [], [], [battle], [], [], [],

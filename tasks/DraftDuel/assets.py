@@ -94,6 +94,10 @@ class DraftDuelAssets:
 	I_HAND_SELECTED_CROSS = RuleImage(roi_front=(419,511,29,27), roi_back=(250,490,600,70), threshold=0.8, method="Masked template matching", profile="High", file="./tasks/DraftDuel/draft/draft_hand_selected_cross.png")
 	# 属性详情 
 	I_SHIKIGAMI_DETAILS = RuleImage(roi_front=(732,539,37,33), roi_back=(334,524,819,63), threshold=0.8, method="Template matching", profile="High", file="./tasks/DraftDuel/draft/draft_shikigami_details.png")
+	# 大轮结算横幅左侧缎带
+	I_DRAFT_FINAL_BANNER = RuleImage(roi_front=(442,290,100,42), roi_back=(414,270,156,82), threshold=0.8, method="Template matching", profile="High", file="./tasks/DraftDuel/draft/draft_final_banner.png")
+	# 大轮奖励展示页福袋
+	I_DRAFT_REWARD_POUCH = RuleImage(roi_front=(551,515,183,62), roi_back=(523,487,239,118), threshold=0.8, method="Template matching", profile="High", file="./tasks/DraftDuel/draft/draft_reward_pouch.png")
 
 
 	# Ocr Rule Assets

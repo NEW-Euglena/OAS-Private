@@ -348,5 +348,25 @@
     "threshold": 0.8,
     "profile": "High",
     "description": "属性详情"
+  },
+  {
+    "itemName": "draft_final_banner",
+    "imageName": "draft_final_banner.png",
+    "roiFront": "442,290,100,42",
+    "roiBack": "414,270,156,82",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "profile": "High",
+    "description": "大轮结算横幅左侧缎带"
+  },
+  {
+    "itemName": "draft_reward_pouch",
+    "imageName": "draft_reward_pouch.png",
+    "roiFront": "551,515,183,62",
+    "roiBack": "523,487,239,118",
+    "method": "Template matching",
+    "threshold": 0.8,
+    "profile": "High",
+    "description": "大轮奖励展示页福袋"
   }
 ]

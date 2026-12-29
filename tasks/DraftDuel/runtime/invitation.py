@@ -1,6 +1,7 @@
 """协同对弈：invitation。"""
 
 import time
+from module.exception import TaskEnd
 from module.logger import logger
 from tasks.DraftDuel.config import DraftMatchMode
 from tasks.Component.GeneralBattle.assets import GeneralBattleAssets
@@ -15,6 +16,10 @@ from tasks.GameUi.default_pages import page_reward, random_click
 class DraftDuelInvitationMixin:
     def _dismiss_draft_lobby_overlay(self):
         """大厅背景可透过最终番胜或奖励页，优先点掉遮罩再处理大厅。"""
+        if self.appear(self.I_WAIT_FIGHT_LOBBY) and (
+                not self._clear_final_banner() or not self._clear_reward_page()):
+            self.set_next_run(task='DraftDuel', success=False, finish=False)
+            raise TaskEnd('协同对弈大厅结算遮罩未清除')
         if self.appear(self.I_FIGHT_STATISTIC):
             if self._read_statistic_result() is None:
                 return True
