@@ -669,6 +669,7 @@ class DraftDuelDeploymentMixin:
             if self.appear(self._battle_info_rule()):
                 self._draft_battle_seen = True
                 self._draft_round_had_battle = True
+                logger.info('DraftDuel 自动上阵已进入战斗')
                 self._save_draft_checkpoint('battle')
                 return True
             time.sleep(0.3)

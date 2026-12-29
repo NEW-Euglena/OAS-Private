@@ -1,6 +1,7 @@
 # This Python file uses the following encoding: utf-8
 from __future__ import annotations
 
+import json
 from datetime import date, datetime
 
 from fastapi import APIRouter, HTTPException, Query
@@ -8,7 +9,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from module.server.api_logger import ApiLoggingRoute
+from module.config.config_model import ConfigModel
+from module.server.config_manager import ConfigManager, ConfigNameError
 from module.server.log_stats import log_stats_service
+from module.server.task_progress import progress_service
 
 stats_app = APIRouter(
     prefix="/stats",
@@ -64,6 +68,25 @@ def _parse_target_date(date_text: str) -> date:
         return datetime.strptime(date_text, "%Y-%m-%d").date()
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="Invalid date format, expected YYYY-MM-DD") from exc
+
+
+@stats_app.get("/{script_name}/progress")
+def task_progress(script_name: str):
+    """在工作线程中汇总当前配置的今日及本周进度，不触发配置保存或任务调度。"""
+    try:
+        name = ConfigManager.validate_config_name(script_name)
+    except ConfigNameError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    try:
+        config = json.loads(ConfigManager.config_path(name).read_text(encoding='utf-8-sig'))
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=404, detail='找不到脚本配置') from error
+    except json.JSONDecodeError as error:
+        raise HTTPException(status_code=422, detail='脚本配置解析失败') from error
+    enabled = [ConfigModel.type(key) for key, value in config.items()
+               if key in ConfigModel.__annotations__ and isinstance(value, dict)
+               and (value.get('scheduler') or {}).get('enable')]
+    return progress_service.build(name, enabled, date.today())
 
 
 @stats_app.get("/{script_name}/dates", response_model=StatsAvailableDatesResponse)

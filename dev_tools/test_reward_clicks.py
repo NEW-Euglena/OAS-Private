@@ -21,6 +21,31 @@ class RewardClickTests(unittest.TestCase):
         self.context = SimpleNamespace(last_page=page_reward, reward_detail_timer=None,
                                        reward_click_timer=Mock(), is_win=True)
 
+    def test_settlement_once_per_round_and_unconfirmed_exit(self):
+        from tasks.Component.GeneralBattle import general_battle as battle
+        t, ctx = self.task, self.context
+        ctx.settlement_seen = ctx.quick_exit = False
+        ctx.prepare_click_timer = Mock()
+        t._custom_pages_registered = True
+        t.current_count = 0
+        t._build_context = Mock(return_value=ctx)
+        for name in ('screenshot', '_tick_long_battle', '_tick_timeout',
+                     '_sync_prepare_click_timer', '_ensure_battle_stuck_guard'):
+            setattr(t, name, Mock())
+        # 模拟契灵等任务覆盖通用处理函数，不调用父类的情形。
+        t._handle_result = Mock(return_value=BattleAction.CONTINUE)
+        t._handle_reward = Mock(return_value=BattleAction.EXIT_WIN)
+        pages = [battle.page_battle_result, battle.page_battle_result, page_reward]
+        with patch.object(battle.GameUi, 'detect_page_in', side_effect=pages), \
+                patch.object(battle.logger, 'info') as info:
+            self.assertTrue(t.run_general_battle())
+            self.assertEqual(t._handle_result.call_count, 2)
+            self.assertEqual(sum(c.args == ('[通用战斗] 已确认结算',) for c in info.call_args_list), 1)
+            t._reset_round_context(ctx, Mock(quick_exit=False, battle_timeout=120), continuous_count=2)
+            self.assertFalse(ctx.settlement_seen)
+            self.assertFalse(t._resolve_action(BattleAction.EXIT_LOSE, ctx))
+            info.assert_called_with('[通用战斗] 退出时未确认结算')
+
     def test_fortune_close_template_only_matches_its_corner(self):
         import numpy as np
         from module.image.runtime import ImageRuntime

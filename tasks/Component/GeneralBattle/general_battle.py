@@ -137,6 +137,7 @@ class BattleContext:
     reward_click_timer: Timer | None = None
     # 最近一次结算页解析出的胜负结果；用于退出时返回最终布尔值。
     is_win: bool = False
+    settlement_seen: bool = False
 
 
 class BattleBehaviorScope(str, Enum):
@@ -496,6 +497,7 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         context.battle_timer = Timer(self._resolve_battle_timeout(config)).start()
         context.long_refresh_timer = Timer(180).start()
         context.last_page = None
+        context.settlement_seen = False
         context.reward_no_battle_ts = None
         context.reward_blank_closed = False
         context.reward_detail_timer = None
@@ -883,12 +885,13 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
         Returns:
             bool | None: `True/False` 表示战斗结束结果，`None` 表示继续主循环。
         """
-        if action == BattleAction.EXIT_WIN:
-            logger.info("[通用战斗] 战斗结果: 胜利")
-            return True
-        if action == BattleAction.EXIT_LOSE:
-            logger.info("[通用战斗] 战斗结果: 失败")
-            return False
+        if action in (BattleAction.EXIT_WIN, BattleAction.EXIT_LOSE):
+            won = action == BattleAction.EXIT_WIN
+            if context.settlement_seen:
+                logger.info("[通用战斗] 战斗结果: 胜利" if won else "[通用战斗] 战斗结果: 失败")
+            else:
+                logger.info("[通用战斗] 退出时未确认结算")
+            return won
         if action == BattleAction.QUICK_EXIT:
             self.device.screenshot_interval_set()
             if context.quick_exit_timer is None:
@@ -969,6 +972,10 @@ class GeneralBattle(GeneralBuff, GeneralBattleAssets):
                 self._tick_timeout(context)
                 page = GameUi.detect_page_in(self, page_battle_prepare, page_battle, page_battle_result,
                                              page_reward, include_global=False)
+                # 在分发给各任务的专用处理函数前记录，重复画面和后续奖励页只计一场。
+                if not context.settlement_seen and page in (page_battle_result, page_reward):
+                    context.settlement_seen = True
+                    logger.info("[通用战斗] 已确认结算")
                 context.reward_no_battle_ts = None if page else context.reward_no_battle_ts
                 self._sync_prepare_click_timer(context, page)
                 self._ensure_battle_stuck_guard(context, page)
