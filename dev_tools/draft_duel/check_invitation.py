@@ -1,6 +1,7 @@
 """协斗进入匹配阶段的离线检查，不操作游戏。"""
 
 import unittest
+from datetime import datetime
 from types import SimpleNamespace
 from unittest.mock import Mock, call, patch
 
@@ -79,13 +80,14 @@ class MatchmakingTests(unittest.TestCase):
                 owner.screenshot = Mock()
                 owner._goto_draft_lobby = Mock(return_value=True)
                 owner.prepare_battle_cooperation = Mock()
-                owner.appear = Mock(return_value=True)
+                owner.appear = Mock(side_effect=lambda rule: rule is owner.I_EMPTY_TEAMMATE)
                 owner._invite_teammate = Mock(return_value=True)
                 owner.is_in_room = Mock(return_value=False)
                 owner.appear_then_click = Mock()
                 owner.goto_page = Mock()
                 owner.set_next_run = Mock()
-                with patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=[0, seconds]), \
+                with patch('module.draft_duel_schedule.draft_duel_now', return_value=datetime(2026, 12, 29, 12)), \
+                        patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=[0, 0, 0, 0, seconds]), \
                         patch('tasks.DraftDuel.runtime.invitation.time.sleep'):
                     with self.assertRaisesRegex(TaskEnd, '等待邀请过久'):
                         owner.run()

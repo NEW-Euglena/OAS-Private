@@ -2,6 +2,7 @@
 import unittest
 from collections import deque
 from contextlib import nullcontext
+from datetime import datetime
 from unittest.mock import Mock, patch
 from module.exception import TaskEnd, GameTooManyClickError
 from module.device.device import Device
@@ -59,20 +60,30 @@ class BattleSettlementTests(unittest.TestCase):
                                      advance=301)
         self.assertEqual(phase, 'rank')
         self.assertEqual(owner.draft_finished_small_games, 1)
-        extensions = [c for c in log.call_args_list if '再延 300 秒' in str(c.args[0])]
+        extensions = [c for c in log.call_args_list if 'extend another 300s' in str(c.args[0])]
         self.assertEqual(len(extensions), 7)
         owner.click.assert_not_called()
 
     def test_marker_must_appear_and_disappear_then_click_three_pages(self):
         a, battle = ScriptTask, GeneralBattleAssets.I_BATTLE_INFO
         owner, phase = self.play([[], [battle], [], [battle], [], [],
-                                  [a.I_DRAFT_SHARE], [a.I_FIGHT_STATISTIC],
+                                  [a.I_DRAFT_SHARE], [a.I_FIGHT_STATISTIC, a.I_FIGHT_WIN],
                                   [a.I_FIGHT_RESULT], [a.I_POST_DRAFT_RANK]])
         self.assertEqual(phase, 'rank')
         self.assertEqual(owner.draft_finished_small_games, 1)
         self.assertEqual(owner.click.call_count, 3)
+        self.assertEqual(owner._draft_small_game_result, 'win')
         self.assertEqual(owner.screenshot.call_count, 10)
         owner._observe_duel_lobby.assert_not_called()
+
+    def test_statistic_waits_for_an_unambiguous_result(self):
+        a = ScriptTask
+        owner, phase = self.play([[GeneralBattleAssets.I_BATTLE_INFO], [], [],
+                                  [a.I_FIGHT_STATISTIC], [a.I_FIGHT_STATISTIC, a.I_FIGHT_WIN, a.I_FIGHT_LOSE],
+                                  [a.I_FIGHT_STATISTIC, a.I_FIGHT_LOSE], [a.I_POST_DRAFT_RANK]])
+        self.assertEqual(phase, 'rank')
+        self.assertEqual(owner._draft_small_game_result, 'loss')
+        owner.click.assert_called_once()
 
     def test_unknown_page_does_not_trigger_random_click(self):
         owner, phase = self.play([[GeneralBattleAssets.I_BATTLE_INFO], [], [], [],
@@ -108,7 +119,8 @@ class BattleSettlementTests(unittest.TestCase):
         owner._match_battle.return_value = True
         owner._deploy_shikigami.return_value = True
         owner._battle_and_settlement.side_effect = ['rank', None]
-        with self.assertRaises(TaskEnd):
+        with patch('module.draft_duel_schedule.draft_duel_now', return_value=datetime(2026, 12, 29, 12)), \
+                self.assertRaisesRegex(TaskEnd, '结算阶段未完成'):
             ScriptTask.run(owner)
         owner._enter_matchmaking.assert_called_once()
         owner._select_shikigami.assert_called_once()

@@ -1,5 +1,6 @@
-"""队员接受邀请、等待开战及 600 秒结束规则；不操作游戏。"""
+"""队员等邀请 120 秒、入队后等开战 600 秒的离线检查。"""
 
+from datetime import datetime
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -31,7 +32,7 @@ class MemberWaitTests(unittest.TestCase):
         owner = self.owner()
         owner.config.draft_duel.invite_config.default_invite = False
         owner._member_match_started.side_effect = [False, False, True]
-        owner.appear.side_effect = [False, True]
+        owner.appear.side_effect = lambda rule: rule is owner.I_LOBBY_TEAMMATE_WAIT and owner.screenshot.call_count == 2
         owner.appear_accept.side_effect = [True, False]
         with patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=[0, 1, 2]), \
                 patch('tasks.DraftDuel.runtime.invitation.time.sleep'):
@@ -44,36 +45,37 @@ class MemberWaitTests(unittest.TestCase):
 
     def test_wait_timeout_starts_on_first_wait_marker_and_is_not_reset(self):
         owner = self.owner()
-        owner.appear.return_value = True
+        owner.appear.side_effect = lambda rule: rule is owner.I_LOBBY_TEAMMATE_WAIT
         owner._finish_member_wait_timeout = Mock(side_effect=TaskEnd)
-        # Wait marker first appears at 400: deadline is 1000, not 600 or 1599.
-        with patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=[0, 400, 999, 1000]), \
+        # 第 100 秒入队，之后再见等待标志也不能顺延第 700 秒的截止时间。
+        with patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=[0, 100, 699, 700]), \
                 patch('tasks.DraftDuel.runtime.invitation.time.sleep'):
             with self.assertRaises(TaskEnd):
                 owner._wait_member_start()
         self.assertEqual(owner.screenshot.call_count, 3)
         self.assertEqual(owner.device.stuck_record_clear.call_count, 3)
-        owner._finish_member_wait_timeout.assert_called_once()
+        owner._finish_member_wait_timeout.assert_called_once_with(joined=True)
 
     def test_missing_wait_marker_is_not_automatically_a_battle_start(self):
         owner = self.owner()
-        owner.appear.side_effect = [True, False, False]
+        owner.appear.side_effect = lambda rule: rule is owner.I_LOBBY_TEAMMATE_WAIT and owner.screenshot.call_count == 1
         owner._finish_member_wait_timeout = Mock(side_effect=TaskEnd)
         with patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=[0, 10, 609, 610]), \
                 patch('tasks.DraftDuel.runtime.invitation.time.sleep'):
             with self.assertRaises(TaskEnd):
                 owner._wait_member_start()
-        owner._finish_member_wait_timeout.assert_called_once()
+        owner._finish_member_wait_timeout.assert_called_once_with(joined=True)
         self.assertEqual(owner.screenshot.call_count, 3)
 
-    def test_no_invitation_also_has_a_600_second_bound(self):
+    def test_no_invitation_times_out_after_120_seconds(self):
         owner = self.owner()
         owner._finish_member_wait_timeout = Mock(side_effect=TaskEnd)
-        with patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=[0, 600]), \
+        with patch('tasks.DraftDuel.runtime.invitation.time.monotonic', side_effect=[0, 119, 120]), \
                 patch('tasks.DraftDuel.runtime.invitation.time.sleep'):
             with self.assertRaises(TaskEnd):
                 owner._wait_member_start()
-        owner._finish_member_wait_timeout.assert_called_once()
+        owner._finish_member_wait_timeout.assert_called_once_with(joined=False)
+        self.assertEqual(owner.screenshot.call_count, 2)
         owner.check_then_accept.assert_not_called()
 
     def test_already_started_does_not_wait_or_return_to_town(self):
@@ -112,7 +114,7 @@ class MemberWaitTests(unittest.TestCase):
     def test_timeout_returns_to_town_completes_and_announces_reason(self):
         owner = self.owner()
         with self.assertRaisesRegex(TaskEnd, '等待开始过长'):
-            owner._finish_member_wait_timeout()
+            owner._finish_member_wait_timeout(joined=True)
         owner.goto_page.assert_called_once_with(page_town)
         owner.set_next_run.assert_called_once_with(task='DraftDuel', finish=True, success=True)
         args = owner.config.notifier.push.call_args.kwargs
@@ -123,8 +125,10 @@ class MemberWaitTests(unittest.TestCase):
     def test_run_does_not_override_completed_timeout_with_failure_delay(self):
         owner = self.owner()
         owner._enter_matchmaking = Mock(side_effect=owner._finish_member_wait_timeout)
-        with self.assertRaisesRegex(TaskEnd, '等待开始过长'):
+        with patch('module.draft_duel_schedule.draft_duel_now', return_value=datetime(2026, 12, 29, 12)), \
+                self.assertRaisesRegex(TaskEnd, '等待开始过长'):
             owner.run()
+        self.assertIn('120秒内未收到队长邀请', owner.config.notifier.push.call_args.kwargs['content'])
         owner.set_next_run.assert_called_once_with(task='DraftDuel', finish=True, success=True)
 
 

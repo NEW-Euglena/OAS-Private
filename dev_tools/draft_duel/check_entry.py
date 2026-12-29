@@ -1,9 +1,10 @@
 """验证协斗邀请骨架、全局页面与保留的评分接口，不连接设备。"""
 
 import json
+from datetime import datetime
 from pathlib import Path
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from module.exception import TaskEnd
 from module.config.config_manual import ConfigManual
@@ -98,7 +99,9 @@ class DraftDuelMigrationTests(unittest.TestCase):
         owner = Mock()
         owner._detect_draft_phase.return_value = 'lobby'
         owner._enter_matchmaking.return_value = True
-        with self.assertRaises(TaskEnd):
+        owner._select_shikigami.return_value = False
+        with patch('module.draft_duel_schedule.draft_duel_now', return_value=datetime(2026, 12, 29, 12)), \
+                self.assertRaisesRegex(TaskEnd, '选人阶段等待超时'):
             ScriptTask.run(owner)
         owner.set_next_run.assert_called_once_with(task='DraftDuel', success=False, finish=False)
         owner.device.assert_not_called()
@@ -106,6 +109,17 @@ class DraftDuelMigrationTests(unittest.TestCase):
         owner.goto_page.assert_not_called()
         owner._invite_teammate.assert_not_called()
         owner.check_then_accept.assert_not_called()
+
+    def test_closed_hours_defer_before_matchmaking(self):
+        owner = Mock()
+        owner.config.model.draft_duel = DraftDuel()
+        with patch('module.draft_duel_schedule.draft_duel_now', return_value=datetime(2026, 12, 29, 23)), \
+                self.assertRaisesRegex(TaskEnd, '不在开放时间内'):
+            ScriptTask.run(owner)
+        owner._enter_matchmaking.assert_not_called()
+        owner._initialize_duel_state.assert_not_called()
+        owner.config.task_delay.assert_called_once()
+        self.assertEqual(owner.config.task_runtime_outcome['status'], 'time_window_skipped')
 
     def test_only_invitation_fields_remain_in_oasx(self):
         settings = DraftDuel(draft_duel_config={
