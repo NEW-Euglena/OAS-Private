@@ -556,7 +556,8 @@ class ConfigModel(ConfigBase):
         try:
             # 限额、保留期限和预设来源会直接影响清理或换装，写入前按字段定义校验。
             validate_option = ((task == 'global_game' and group == 'ocr_debug') or
-                               (task, group, argument) == ('wanted_quests', 'wanted_quests_config', 'wanted_soul_source'))
+                               (task == 'wanted_quests' and group == 'wanted_quests_config'
+                                and argument in ('wanted_soul_source', 'layer_limit')))
             if validate_option or entry or getattr(task_object, 'settings_layout', None) or isinstance(value, list):
                 candidate = group_object.model_dump()
                 candidate[argument] = value

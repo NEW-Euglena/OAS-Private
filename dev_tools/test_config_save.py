@@ -61,6 +61,18 @@ class ConfigSaveTests(unittest.TestCase):
         self.assertEqual(result.orochi.invite_config.cooperation_script, 'new')
         self.assertFalse(result.orochi.invite_config.default_invite)
 
+    def test_secret_layer_limit_is_an_enum_and_round_trips(self):
+        config = ConfigModel('fixture')
+        rows = config.script_task('WantedQuests', enhanced=True)['wanted_quests_config']
+        row = next(item for item in rows if item['name'] == 'layer_limit')
+        self.assertEqual(row['type'], 'enum')
+        self.assertEqual(row['value'], '捌')
+        self.assertEqual(row['enumEnum'], list('壹贰叁肆伍陆柒捌玖拾') + ['番外', '无限制'])
+        key = ('WantedQuests', 'wanted_quests_config', 'layer_limit')
+        self.assertTrue(config.script_set_arg(*key, '番外'))
+        self.assertFalse(config.script_set_arg(*key, '非法层数'))
+        self.assertEqual(ConfigModel('fixture').wanted_quests.wanted_quests_config.layer_limit.value, '番外')
+
     def test_ocr_and_wanted_preset_validation_precedes_save(self):
         from tasks.WantedQuests.config import WantedSoulSource
         model = Config('fixture').model

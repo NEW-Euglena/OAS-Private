@@ -9,6 +9,32 @@ from tasks.WantedQuests.config import WantedQuests, WantedSoulSource, WQType
 
 
 class WantedRoutes(TestCase):
+    def test_skip_secret_from_selected_layer_only(self):
+        task = self.task
+        task.wq_executed_set = set()
+        config = self.wq.wanted_quests_config
+        for limit, expected in ((None, ['柒']), ('柒', []), ('玖', ['柒', '捌']),
+                                ('番外', ['柒', '捌', '拾']), ('无限制', ['柒', '捌', '拾', '番外'])):
+            if limit is not None:
+                config = type(config)(layer_limit=limit)
+                self.wq.wanted_quests_config = config
+            task.build_wq_info = Mock(side_effect=[
+                wanted.WQInfo(WQType.SECRET, '黄泉彼岸·' + layer, 2, Mock(), 1)
+                for layer in ('柒', '捌', '拾', '番外')])
+            actual = task.get_ordered_wq_infos(1)
+            self.assertEqual([info.dest.split('·')[-1] for info in actual], expected, limit)
+
+    def test_layer_limit_only_filters_secret_routes(self):
+        task = self.task
+        task.wq_executed_set = set()
+        task.build_wq_info = Mock(side_effect=[
+            wanted.WQInfo(WQType.EXPLORE, '探索·捌', 1, Mock(), 1),
+            wanted.WQInfo(WQType.SECRET, '黄泉彼岸·第八层', 1, Mock(), 1),
+            wanted.WQInfo(WQType.SECRET, '黄泉彼岸·10层', 1, Mock(), 1),
+            wanted.WQInfo(WQType.CHALLENGE, '挑战·番外', 1, Mock(), 1)])
+        self.assertEqual([info.type for info in task.get_ordered_wq_infos(1)],
+                         [WQType.CHALLENGE, WQType.EXPLORE])
+
     def setUp(self):
         task = self.task = wanted.ScriptTask.__new__(wanted.ScriptTask)
         self.wq = WantedQuests()

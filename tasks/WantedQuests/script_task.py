@@ -432,9 +432,8 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             wq_info = self.build_wq_info(wq_type_ocr[i], wq_info_ocr[i], goto_btn_list[i], num_want)
             if not wq_info:
                 continue
-            # 跳过高层秘闻
-            if wq_info.dest[-1] in {"捌", "玖", "拾", "番外"}:
-                logger.warning('[悬赏] 秘闻层数过高，跳过')
+            if wq_info.type == WQType.SECRET and self.get_config().layer_limit.skips(wq_info.dest):
+                logger.info(f'[悬赏] 按秘闻层数设置跳过 {wq_info.dest}')
                 continue
             # 跳过已经执行过的(例:都是探索第5层4只怪, 上次计算需要打2次但是这次还是打2次, 肯定出问题了也不需要执行了)
             if wq_info in self.wq_executed_set:

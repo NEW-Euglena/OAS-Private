@@ -113,6 +113,31 @@ class WantedSoulSource(str, Enum):
     ROUTE = '按实际路线'
 
 
+class LayerLimit(str, Enum):
+    """悬赏秘闻从选中的这一层起跳过，番外排在第十层之后。"""
+    LAYER_1 = '壹'
+    LAYER_2 = '贰'
+    LAYER_3 = '叁'
+    LAYER_4 = '肆'
+    LAYER_5 = '伍'
+    LAYER_6 = '陆'
+    LAYER_7 = '柒'
+    LAYER_8 = '捌'
+    LAYER_9 = '玖'
+    LAYER_10 = '拾'
+    EXTRA = '番外'
+    ALL = '无限制'
+
+    def skips(self, dest: str) -> bool:
+        if self == LayerLimit.ALL:
+            return False
+        suffix = dest.strip().removesuffix('层').rstrip()
+        digits = str.maketrans('一二三四五六七八九十123456789', '壹贰叁肆伍陆柒捌玖拾壹贰叁肆伍陆柒捌玖')
+        suffix = suffix.replace('10', '拾').translate(digits)
+        levels = list(LayerLimit)
+        return suffix.endswith(tuple(level.value for level in levels[levels.index(self):-1]))
+
+
 class WantedQuestsConfig(BaseModel):
     wanted_soul_source: WantedSoulSource = Field(
         default=WantedSoulSource.OWN, title='悬赏御魂预设来源',
@@ -126,6 +151,9 @@ class WantedQuestsConfig(BaseModel):
                                                                description="cooperation_type_help")
     # 找怪优先级  挑战 > 秘闻 > 探索
     battle_priority: str = Field(default='挑战 > 秘闻 > 探索', description='battle_priority_help')
+    layer_limit: LayerLimit = Field(
+        default=LayerLimit.LAYER_8, title='从哪一层开始跳过秘闻',
+        description='从所选层开始跳过秘闻，默认跳过第八层及以上和番外。选“番外”只跳过番外，选“无限制”允许所有层。')
     # 只完成协作任务
     cooperation_only: bool = Field(default=False, description="cooperation_only_help")
     # 忽略任务的任务目标名称（“酒吞童子”等）,多个用逗号“，,"分隔
