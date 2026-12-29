@@ -1,4 +1,5 @@
 """用临时配置和模拟进程回放脚本管理接口，不启动主服务。"""
+import asyncio
 import runpy
 import sys
 import unittest
@@ -169,6 +170,97 @@ class ScriptScheduleTests(unittest.IsolatedAsyncioTestCase):
             await handler(socket, 'demo')
         read.assert_not_called()
         process.disconnect.assert_awaited_once_with(socket)
+
+    async def test_idle_socket_refreshes_due_tasks_without_marking_them_running(self):
+        process = self.process
+        process.state = ScriptState.INACTIVE
+        process.connect = AsyncMock()
+        process.disconnect = AsyncMock()
+        process.send_json = AsyncMock(return_value=True)
+        ConfigModel.write_json('demo', {'running_task': 'Pets', 'pets': {'scheduler': {
+            'enable': True, 'next_run': '2099-01-01 09:00:00'}}})
+        events = iter(('tick', 'get_schedule', 'disconnect'))
+
+        async def receive():
+            action = next(events)
+            if action == 'tick':
+                ConfigModel.write_json('demo', {'running_task': 'Pets', 'pets': {'scheduler': {
+                    'enable': True, 'next_run': '2020-01-01 09:00:00'}}})
+                raise asyncio.TimeoutError
+            if action == 'disconnect':
+                raise WebSocketDisconnect()
+            return action
+
+        socket = SimpleNamespace(receive_text=receive)
+        handler = self.api['websocket_endpoint']
+        with patch.dict(handler.__globals__, log_ws_event=Mock()):
+            await handler(socket, 'demo')
+        frames = [c.args[1] for c in process.send_json.await_args_list]
+        self.assertEqual([set(frame) for frame in frames], [{'state'}, {'schedule'}, {'schedule'}])
+        self.assertIn('Pets', [row['name'] for row in frames[1]['schedule']['waiting']])
+        for frame in (frames[2], process.broadcast_state.await_args.args[0]):
+            self.assertEqual(frame['schedule']['running'], {})
+            self.assertIn('Pets', [row['name'] for row in frame['schedule']['pending']])
+        process.disconnect.assert_awaited_once_with(socket)
+
+    async def test_stopped_manual_schedule_and_empty_queue(self):
+        self.process.state = ScriptState.INACTIVE
+        await self.api['sync_next_run']('demo', 'Pets', '2020-01-01 00:00:00')
+        data = self.process.broadcast_state.await_args.args[0]['schedule']
+        self.assertEqual(data['running'], {})
+        self.assertIn('Pets', [row['name'] for row in data['pending']])
+        config = Config('demo')
+        config.model.running_task = 'Pets'
+        with patch('module.config.config.logger.info') as log:
+            stopped = self.api['_schedule_data'](config, self.process)
+        self.assertFalse(any('Pets 正在运行' in str(c) for c in log.call_args_list))
+        self.assertEqual(stopped['running'], {})
+        self.assertEqual(Config('demo').model.running_task, 'Pets')
+        config = Config('demo')
+        config.update_scheduler = Mock()
+        config.get_next = Mock(side_effect=AssertionError('概览不应选取下一任务'))
+        self.assertEqual(self.api['_schedule_data'](config, self.process),
+                         {'running': {}, 'pending': [], 'waiting': []})
+
+    async def test_idle_refresh_is_discarded_if_process_restarts_or_is_replaced(self):
+        handler = self.api['websocket_endpoint']
+        process = self.process
+        for replaced in (True, False):
+            with self.subTest(replaced=replaced):
+                self.manager.script_process['demo'] = process
+                process.state = ScriptState.INACTIVE
+                process.connect = AsyncMock()
+                process.disconnect = AsyncMock()
+                process.send_json = AsyncMock(return_value=True)
+                socket = SimpleNamespace(receive_text=AsyncMock(
+                    side_effect=[asyncio.TimeoutError(), WebSocketDisconnect()]))
+                initial = Config('demo')
+
+                def read(name):
+                    if read_config.call_count > 1:
+                        if replaced:
+                            self.manager.script_process[name] = Mock()
+                        else:
+                            process.state = ScriptState.RUNNING
+                    return initial
+
+                with patch.dict(handler.__globals__, log_ws_event=Mock()), \
+                        patch.object(self.manager, 'config_cache', side_effect=read) as read_config:
+                    await handler(socket, 'demo')
+                self.assertEqual(process.send_json.await_count, 2)
+                process.disconnect.assert_awaited_once_with(socket)
+
+    async def test_live_snapshot_uses_actual_task_and_preserves_other_pending_tasks(self):
+        config = Config('demo')
+        config.update_scheduler = Mock()
+        config.pending_task = [SimpleNamespace(command=name, next_run=datetime(2020, 1, 1))
+                               for name in ('Nian', 'Pets')]
+        config.model = SimpleNamespace(running_task='Pets')
+        data = self.api['_schedule_data'](config, self.process)
+        self.assertEqual(data['running']['name'], 'Pets')
+        self.assertEqual([row['name'] for row in data['pending']], ['Nian'])
+        config.model.running_task = ''
+        self.assertEqual(self.api['_schedule_data'](config, self.process)['running'], {})
 
     async def test_rename_and_delete_wait_before_removing_process_and_file(self):
         async def stopping(*, manual):

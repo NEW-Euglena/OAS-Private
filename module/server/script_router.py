@@ -368,6 +368,22 @@ async def script_task(script_name: str, task: str, group: str, argument: str, ty
     return mm.config_cache(script_name).model.script_set_arg(task, group, argument, value)
 
 
+def _schedule_data(config, process):
+    """概览只读取队列。仅运行中的实例可以把实际执行的任务从队列移出。"""
+    # 停止时配置文件可能还留有旧任务名，不能让它抢占队首或产生运行日志。
+    config.update_scheduler(prioritize_running=False)
+    config.task = None
+    data = config.get_schedule_data()
+    running = config.model.running_task if process.state == ScriptState.RUNNING else ''
+    if running:
+        for queue in (data['pending'], data['waiting']):
+            for index, item in enumerate(queue):
+                if item['name'] == running:
+                    data['running'] = queue.pop(index)
+                    return data
+    return data
+
+
 @script_app.put('/{script_name}/{task}/sync_next_run')
 async def sync_next_run(script_name: str, task: str, target_dt: str):
     # 改名后或尚未建立 WebSocket 时，配置可能还没有对应的进程对象。
@@ -392,8 +408,7 @@ async def sync_next_run(script_name: str, task: str, target_dt: str):
         config.task_delay(task=task, success=True)
     script_process = mm.script_process.get(script_name)
     if script_process:
-        config.get_next()
-        await script_process.broadcast_state({"schedule": config.get_schedule_data()})
+        await script_process.broadcast_state({"schedule": _schedule_data(config, script_process)})
     return True
 
 
@@ -458,25 +473,39 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
         log_ws_event(f"ws[{script_name}] connect state: {script_process.state}")
         if mm.script_process.get(script_name) is not script_process:
             return await script_process.disconnect(websocket)
-        config = mm.config_cache(script_name)
-        config.get_next()
-        schedule_data = config.get_schedule_data()
+        schedule_data = _schedule_data(mm.config_cache(script_name), script_process)
         await script_process.send_json(websocket, {"schedule": schedule_data})
         log_ws_event(f"ws[{script_name}] connect response: {schedule_data}")
         while True:
-            # 初次进入，广播state schedule
-            data = await websocket.receive_text()
+            try:
+                data = await asyncio.wait_for(websocket.receive_text(), timeout=3)
+            except asyncio.TimeoutError:
+                data = None
             # 改名、删除或同名重建后，旧连接不再有权启动原来的进程。
             if mm.script_process.get(script_name) is not script_process:
                 return await script_process.disconnect(websocket)
+            if data is None:
+                # 运行时由脚本推送。停止后单独发队列，兼容收到状态就返回的 OASX。
+                if script_process.state == ScriptState.INACTIVE:
+                    try:
+                        config = await asyncio.to_thread(mm.config_cache, script_name)
+                        if mm.script_process.get(script_name) is not script_process:
+                            return await script_process.disconnect(websocket)
+                        if script_process.state != ScriptState.INACTIVE:
+                            continue
+                        schedule = _schedule_data(config, script_process)
+                    except Exception as exc:
+                        logger.warning(f'[服务器] {script_name} 刷新调度队列失败，稍后重试：{exc}')
+                        continue
+                    if not await script_process.send_json(websocket, {"schedule": schedule}):
+                        return
+                continue
             log_ws_event(f"ws[{script_name}] msg: {data}")
             if data == 'get_state':
                 await script_process.broadcast_state({"state": script_process.state})
                 log_ws_event(f"ws[{script_name}] response: {script_process.state}")
             elif data == 'get_schedule':
-                config = mm.config_cache(script_name)
-                config.get_next()
-                schedule_data = config.get_schedule_data()
+                schedule_data = _schedule_data(mm.config_cache(script_name), script_process)
                 await script_process.broadcast_state({"schedule": schedule_data})
                 log_ws_event(f"ws[{script_name}] response: {schedule_data}")
             elif data == 'start':

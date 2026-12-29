@@ -174,7 +174,7 @@ class Config(ConfigState, ConfigManual, ConfigWatcher, ConfigMenu):
         """
         self.model.save()
 
-    def update_scheduler(self) -> None:
+    def update_scheduler(self, *, prioritize_running: bool = True) -> None:
         """
         更新调度器， 设置pending_task and waiting_task
         :return:
@@ -200,7 +200,7 @@ class Config(ConfigState, ConfigManual, ConfigWatcher, ConfigMenu):
             pending_task = TaskScheduler.schedule(rule=self.model.script.optimization.schedule_rule,
                                                   pending=pending_task)
             # 防止正在运行的任务被新上来的pending队列中的任务给顶替掉
-            if self.model.running_task and pending_task:
+            if prioritize_running and self.model.running_task and pending_task:
                 for i, obj in enumerate(pending_task):
                     if obj.command == self.model.running_task:
                         pending_task.insert(0, pending_task.pop(i))
