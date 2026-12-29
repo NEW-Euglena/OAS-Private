@@ -9,7 +9,7 @@ from tasks.TalismanPass.assets import TalismanPassAssets
 from tasks.TalismanPass.config import TalismanConfig, LevelReward
 
 from module.logger import logger
-from module.exception import TaskEnd
+from module.exception import GameStuckError, TaskEnd
 from module.base.timer import Timer
 
 
@@ -64,12 +64,19 @@ class ScriptTask(GameUi, TalismanPassAssets):
         logger.info('点击等级奖励')
         check_timer = Timer(2)
         check_timer.start()
+        overflow_timer = Timer(5)
         while 1:
             self.screenshot()
+            # 上限弹窗下仍能看到选档按钮，确认点击冷却时也不能点穿。
+            if self.appear(self.I_OVERFLOW_CONFIRME):
+                if overflow_timer.start().reached():
+                    raise GameStuckError('[花合战] 持有上限确认弹窗未关闭')
+                self.click(self.I_OVERFLOW_CONFIRME, interval=1)
+                check_timer.reset()
+                continue
+            overflow_timer.clear()
             if self.appear_then_click(match_level[level], interval=0.8):
                 logger.info(f'选择 {level} 档奖励')
-                if self.appear_then_click(self.I_OVERFLOW_CONFIRME):
-                    pass
                 check_timer.reset()
                 continue
 
