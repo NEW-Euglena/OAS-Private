@@ -133,8 +133,8 @@ class ScriptTask(WQExplore, SecretScriptTask, WantedQuestsAssets):
             return False
         position = preset.switch_group_team if preset.enable else None
         names = (preset.group_name, preset.team_name) if preset.enable_switch_by_name else None
-        if position is not None and not re.fullmatch(r'\s*[1-8]\s*,\s*[1-4]\s*', position):
-            self._retry_wq_later('御魂预设编号无效，请设置 1 至 8 组、1 至 4 队')
+        if position is not None and not re.fullmatch(r'\s*[1-8]\s*[,，]\s*[1-7]\s*', position):
+            self._retry_wq_later('御魂预设编号无效，请设置 1 至 8 组、1 至 7 队')
         if names is not None and not all(part.strip() for part in names):
             self._retry_wq_later('御魂预设名称不完整，请检查组名和队名')
         key = (position, names)

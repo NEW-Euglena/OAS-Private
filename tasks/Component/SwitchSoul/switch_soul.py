@@ -1,6 +1,7 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+from copy import copy
 from time import sleep
 from typing import Union
 
@@ -10,11 +11,12 @@ from module.atom.ocr import RuleOcr
 from tasks.base_task import BaseTask
 from tasks.Component.SwitchSoul.assets import SwitchSoulAssets
 from tasks.Component.SwitchSoul.audio_download import AudioDownloadPrompt
+from module.exception import ScriptError
 from module.logger import logger
 
 
 def switch_parser(switch_str: str) -> tuple:
-    switch_list = switch_str.split(',')
+    switch_list = switch_str.replace('，', ',').split(',')
     if len(switch_list) != 2:
         raise ValueError('Switch_str must be 2 length')
     return int(switch_list[0]), int(switch_list[1])
@@ -53,6 +55,8 @@ class SwitchSoul(BaseTask, SwitchSoulAssets, AudioDownloadPrompt):
                 break
             if self.appear(self.I_SOU_SWITCH_4):
                 break
+            if self.appear(self._bottom_switch_rule(0)):
+                break
             if self.appear(self.I_SOU_TEAM_PRESENT):
                 break
             if self.appear_then_click(self.I_SOUL_PRESET, interval=2):
@@ -86,83 +90,97 @@ class SwitchSoul(BaseTask, SwitchSoulAssets, AudioDownloadPrompt):
                 return True
         return False
 
-    def switch_soul_one(self, group: int, team: int) -> None:
-        """
-        设置一个队伍的预设御魂
-        :param group: 只能是[1-8]
-        :param team: 只能是[1-4]
-        :return:
-        """
+    def _bottom_switch_rule(self, slot: int):
+        """底部三行沿用当前式神录皮肤的按钮，单独设置搜索区，保留顶部原规则。"""
+        template = (self.I_SOU_SWITCH_2, self.I_SOU_SWITCH_3, self.I_SOU_SWITCH_1)[slot]
+        rule = copy(template)
+        y = (208, 359, 510)[slot]
+        w, h = template.roi_front[2:]
+        rule.roi_front = [990 - w // 2, y - h // 2, w, h]
+        rule.roi_back = (955, y - 32, 72, 64)
+        return rule
 
-        def get_group_assets(group: int) -> tuple:
-            match = {
-                1: tuple([self.C_SOU_GROUP_1, self.I_SOU_CHECK_GROUP_1]),
-                2: tuple([self.C_SOU_GROUP_2, self.I_SOU_CHECK_GROUP_2]),
-                3: tuple([self.C_SOU_GROUP_3, self.I_SOU_CHECK_GROUP_3]),
-                4: tuple([self.C_SOU_GROUP_4, self.I_SOU_CHECK_GROUP_4]),
-                5: tuple([self.C_SOU_GROUP_5, self.I_SOU_CHECK_GROUP_5]),
-                6: tuple([self.C_SOU_GROUP_6, self.I_SOU_CHECK_GROUP_6]),
-                7: tuple([self.C_SOU_GROUP_7, self.I_SOU_CHECK_GROUP_7]),
-                # 第8组暂无选中态图片, 该图片在当前无反馈点击流程中未被使用
-                8: tuple([self.C_SOU_GROUP_8, None]),
-            }
-            return match[group]
+    def _scroll_to_numbered_team(self, team: int):
+        """从顶部按相邻页重叠的队名计数，停稳后按实际队伍总数定位底部三行。"""
+        seen = []
+        previous = None
+        for _ in range(12):
+            results = self.O_SS_TEAM_NAME.detect_and_ocr(self.device.image)
+            rows = sorted((int(item.box[0, 1]), item.ocr_text.strip()) for item in results)
+            names = [name for _, name in rows]
+            if not names or not all(names) or len(set(names)) != len(names):
+                raise ScriptError('[切换御魂] 队伍列表无法辨认或队名重复，取消切换')
+            if previous and names == [name for _, name in previous] and all(
+                    abs(a[0] - b[0]) <= 5 for a, b in zip(previous, rows)):
+                if len(seen) < team or len(names) < 3 or seen[-3:] != names[-3:]:
+                    raise ScriptError(f'[切换御魂] 无法确认第 {team} 队所在位置，取消切换')
+                return self._bottom_switch_rule(team - len(seen) + 2)
 
-        def get_team_asset(team: int):
-            match = {
-                1: self.I_SOU_SWITCH_1,
-                2: self.I_SOU_SWITCH_2,
-                3: self.I_SOU_SWITCH_3,
-                4: self.I_SOU_SWITCH_4,
-            }
-            return match[team]
-
-        # 滑动至分组最上层(分組過多, 导致第一个分组显示不全)
-        cur_text = ""
-        while 1:
+            if not seen:
+                seen = names
+            else:
+                overlap = next((n for n in range(min(len(seen), len(names)), 0, -1)
+                                if seen[-n:] == names[:n]), 0)
+                if not overlap and not (len(seen) == 4 and len(names) == 3):
+                    raise ScriptError('[切换御魂] 翻页时队伍顺序不连续，取消切换')
+                seen.extend(names[overlap:])
+            if len(seen) > 7 or len(set(seen)) != len(seen):
+                raise ScriptError('[切换御魂] 队伍数量或顺序异常，取消切换')
+            previous = rows
+            self.swipe(self.S_SS_TEAM_SWIPE_UP)
+            sleep(0.7)
             self.screenshot()
-            compare1 = self.O_SS_GROUP_NAME.detect_and_ocr(self.device.image)
-            ocr_text = str([result.ocr_text for result in compare1])
-            # 相等时 滑动到最上层
-            if cur_text == ocr_text:
-                break
-            cur_text = ocr_text
-            # 向上滑动
-            self.swipe(self.S_SS_GROUP_SWIPE_UP, 1.5)
-            # 等待滑动动画
-            sleep(0.5)
+        raise ScriptError('[切换御魂] 队伍列表未能稳定到底，取消切换')
 
-        if group < 1 or group > 8:
+    def switch_soul_one(self, group: int, team: int) -> None:
+        """按编号切换第 1～8 组的第 1～7 队御魂预设。"""
+        if not 1 <= group <= 8:
             raise ValueError(f'切换御魂的分组号必须在[1-8]之间, 当前为{group}')
-        if team < 1 or team > 4:
-            raise ValueError('Switch soul_one team must be in [1-4]')
-        # 这一步是选择组
-        target_click, target_check = get_group_assets(group)
-        # while 1:
-        #     self.screenshot()
-        #     if self.click(target_click, interval=1):
-        #         continue
-        #     if self.appear(target_check):
-        #         break
-        # 2023.8.5 修改为无反馈的点击切换
-        for i in range(2):
+        if not 1 <= team <= 7:
+            raise ValueError(f'切换御魂的队伍号必须在[1-7]之间, 当前为{team}')
+
+        previous = None
+        for _ in range(12):
+            self.screenshot()
+            groups = [item.ocr_text for item in self.O_SS_GROUP_NAME.detect_and_ocr(self.device.image)]
+            if groups and groups == previous:
+                break
+            previous = groups
+            self.swipe(self.S_SS_GROUP_SWIPE_UP)
+            sleep(0.5)
+        else:
+            raise ScriptError('[切换御魂] 未能确认分组列表已回到顶部')
+
+        target_click = getattr(self, f'C_SOU_GROUP_{group}')
+        for _ in range(2):
             self.click(target_click)
             sleep(0.5)
-        # 点击队伍
-        target_team = get_team_asset(team)
-        for i in range(3):
+
+        # 同一分组可能保留上次的滚动位置，先确认顶部的按钮再按序号定位。
+        for _ in range(6):
+            self.screenshot()
+            if self.appear(self.I_SOU_SWITCH_1) or self.appear(self.I_SOU_SWITCH_2):
+                break
+            self.swipe(self.S_SS_TEAM_SWIPE_DOWN)
+            sleep(0.7)
+        else:
+            raise ScriptError('[切换御魂] 未能确认队伍列表已回到顶部')
+
+        target = getattr(self, f'I_SOU_SWITCH_{team}') if team <= 4 else self._scroll_to_numbered_team(team)
+        for _ in range(3):
             sleep(0.8)
             self.screenshot()
             if self.appear(self.I_SOU_SWITCH_SURE):
                 self._consume_switch_sure()
                 continue
-            if not self.appear_then_click(target_team, interval=3):
-                logger.warning(f'[切换御魂] 分组 {group} 中点击队伍 {team} 失败')
-        # 确认框延迟约 1 秒出现, 主动等它并点掉, 避免挡住后续返回
+            if self.appear_then_click(target, interval=3):
+                break
+        else:
+            raise ScriptError(f'[切换御魂] 未找到第 {group} 组第 {team} 队的切换按钮')
+        # 保留本机延迟确认流程，切换后弹窗有时需要约 1 秒才会出现。
         self._wait_and_consume_switch_sure()
-        # 兜底若还出现确认按钮则点击
         self.ui_click_until_disappear(self.I_SOU_SWITCH_SURE)
-        logger.info(f'[切换御魂] 切换御魂分组 {group} 队伍 {team}')
+        logger.info(f'[切换御魂] 已点击御魂分组 {group} 队伍 {team}')
 
     def switch_souls(self, target: tuple or list[tuple]) -> None:
         """
