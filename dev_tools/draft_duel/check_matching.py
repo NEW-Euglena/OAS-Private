@@ -46,6 +46,7 @@ class RankMatchingTests(unittest.TestCase):
             self.assertTrue(owner._match_battle())
         self.assertEqual(clicks, [(0, owner.I_AUTO_DOWN), (1, owner.I_LOBBY_BATTLE)])
         self.assertEqual(owner.draft_small_game, 2)
+        owner._capture_draft_heads.assert_not_called()
 
     def test_head_copies_are_cached_only_for_this_game(self):
         owner = self.owner()
@@ -127,6 +128,7 @@ class RankMatchingTests(unittest.TestCase):
             [a.I_POST_DRAFT_RANK], [a.I_FIGHT_WAIT], [GeneralBattleAssets.I_PREPARE_DARK]])
         self.assertTrue(result)
         owner.appear_then_click.assert_not_called()
+        owner._capture_draft_heads.assert_called_once_with()
 
     def test_member_leaves_when_leader_left_even_with_wait_or_exit_menu(self):
         a = ScriptTask

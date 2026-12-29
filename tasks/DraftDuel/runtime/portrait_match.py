@@ -11,6 +11,7 @@ HAND_PORTRAIT_SCALE = 1.60
 HAND_PORTRAIT_SCALES = (HAND_PORTRAIT_SCALE,)
 HAND_PORTRAIT_THRESHOLDS = (0.8, 0.7)
 FIGHT_PORTRAIT_THRESHOLDS = (0.8, 0.7)
+HAND_FALLBACK_SCALES = tuple(round(0.85 + i * 0.05, 2) for i in range(24))
 
 
 def locate_portrait(template, image, area, *, scale=HAND_PORTRAIT_SCALE, threshold=0.8, scales=None):
@@ -31,6 +32,41 @@ def locate_portrait(template, image, area, *, scale=HAND_PORTRAIT_SCALE, thresho
         if score >= threshold and (best is None or score > best[1]):
             best = (x + location[0], y + location[1], tw, th), float(score)
     return best
+
+
+def recover_hand_ranges(image, areas, heads):
+    """手牌标志丢失时，用本轮头像复核五个固定槽位，最多排除推断一格。"""
+    if len(areas) != 5 or len(heads) != 5:
+        return ()
+    gray = cv2.cvtColor(image, cv2.COLOR_RGB2GRAY)
+    scores = np.zeros((5, 5))
+    offsets = []
+    threshold, margin = HAND_PORTRAIT_THRESHOLDS[-1], 0.05
+    for i, head in enumerate(heads):
+        template = cv2.cvtColor(head, cv2.COLOR_RGB2GRAY)
+        if not template.std():
+            continue
+        for j, (x, y, w, h) in enumerate(areas):
+            # 只搜索这一张手牌的中段及其上下相邻区域，避免跨槽命中。
+            area = (x - w // 2, y - h, 2 * w, 3 * h)
+            # 保留略低于阈值的次优结果，避免把相近的两个位置误认成唯一命中。
+            hit = locate_portrait(template, gray, area, scales=HAND_FALLBACK_SCALES,
+                                  threshold=threshold - margin)
+            if hit is None:
+                continue
+            box, scores[i, j] = hit
+            if i == j and scores[i, j] >= threshold:
+                offsets.append(round(box[0] + box[2] / 2 - x - w / 2))
+    if len(offsets) < 4 or max(offsets) - min(offsets) > 10:
+        return ()
+    # 黄叉仍按选卡顺序解释。头像和槽位必须双向唯一，不靠重排消除冲突。
+    diagonal = scores.diagonal().copy()
+    np.fill_diagonal(scores, 0)
+    rivals = np.maximum(scores.max(axis=0), scores.max(axis=1))
+    if np.any((np.maximum(diagonal, rivals) >= threshold) & (diagonal - rivals < margin)):
+        return ()
+    dx = int(np.median(offsets))
+    return [(x + dx, y, w, h) for x, y, w, h in areas]
 
 
 def portrait_score(template, region, scale=None):

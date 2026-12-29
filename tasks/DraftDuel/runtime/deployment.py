@@ -8,7 +8,7 @@ from tasks.DraftDuel.strategy import battle_stats
 from tasks.DraftDuel.runtime.portrait_match import (
     HAND_MIDDLE_FIGHT_SCALE, HAND_PORTRAIT_SCALE, HAND_PORTRAIT_THRESHOLDS,
     FIGHT_PORTRAIT_THRESHOLDS,
-    identify_portrait, portrait_score, locate_portrait,
+    identify_portrait, portrait_score, locate_portrait, recover_hand_ranges,
 )
 
 
@@ -264,6 +264,20 @@ class DraftDuelDeploymentMixin:
         self._draft_deployment_state = None
         self._save_draft_checkpoint('battle')
 
+    def _deployment_hand_areas(self):
+        """优先采用当帧手牌标志。补测只接受本轮完整且顺序一致的名单。"""
+        cards = self.runframe(self.F_HAND_CARD)
+        if cards and len(cards) == 5:
+            return self.F_HAND_CARD.matched_ranges
+        named = getattr(self, 'draft_named_heads', ())
+        if len(named) != 5 or [name for name, _ in named] != list(self.draft_selected):
+            return ()
+        areas = recover_hand_ranges(self.device.image, self.F_HAND_CARD.roi_ranges,
+                                    [head for _, head in named])
+        if not areas:
+            self._log_deployment_wait('手牌标志缺失且头像无法唯一定位，等待下一帧')
+        return areas
+
     def _selected_deployment_card(self, areas):
         """The yellow cross selects the nearest anchored hand rectangle."""
         if len(areas) != 5 or not self.appear(self.I_HAND_SELECTED_CROSS):
@@ -388,8 +402,7 @@ class DraftDuelDeploymentMixin:
                 pending = state['pending'] = dict(index=index, name=name, epoch=self._draft_deploy_epoch,
                     clicked=False, locked=False, preview=name, preview_stable=2, stable=0,
                     last_drag=None, drag_attempts=0, cleared_after_drag=False)
-            cards = self.runframe(self.F_HAND_CARD)
-            areas = self.F_HAND_CARD.matched_ranges if cards and len(cards) == 5 else ()
+            areas = self._deployment_hand_areas()
             selected = self._selected_deployment_card(areas) if areas else None
             last_drag = pending.get('last_drag')
             attempts = pending.get('drag_attempts', int(last_drag is not None))
@@ -405,7 +418,7 @@ class DraftDuelDeploymentMixin:
                     logger.info(f'DraftDuel 为 {name} 拖动 {attempts}/{self.DEPLOYMENT_DRAG_LIMIT} 次：'
                                 f'黄叉={selected}；清理浮卡并刷新手牌')
                     self._save_draft_checkpoint('fight')
-            elif attempts >= self.DEPLOYMENT_DRAG_LIMIT:
+            elif areas and attempts >= self.DEPLOYMENT_DRAG_LIMIT:
                 if self.appear(self.I_SELECT_ENSURE):
                     fallback = self.draft_selected[selected] if selected is not None else name
                     if any(overrides.get(str(i), state['lineup'][i]) == fallback for i in range(index)):

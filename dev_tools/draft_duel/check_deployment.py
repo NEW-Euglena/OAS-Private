@@ -2,6 +2,7 @@
 import unittest
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
+import cv2
 import numpy as np
 
 from tasks.DraftDuel.config import DraftDuel
@@ -10,6 +11,109 @@ from tasks.DraftDuel.runtime.portrait_match import identify_portrait, locate_por
 
 
 class DeploymentTests(unittest.TestCase):
+    def hand_frame(self, visible=(0, 1, 2, 3, 4), shift=10):
+        owner = self.owner('队长')
+        owner.draft_selected = list('abcde')
+        owner.draft_planned_lineup = tuple('abc')
+        owner.device.image = np.zeros((720, 1280, 3), np.uint8)
+        owner.runframe = Mock(return_value=None)
+        rng = np.random.default_rng(42)
+        heads = rng.integers(0, 256, (5, 31, 35, 3), dtype=np.uint8)
+        owner.draft_named_heads = tuple(zip(owner.draft_selected, heads))
+        for slot, source in enumerate(visible):
+            if source is None:
+                continue
+            scale = (1.25, 1.60, 1.0, 1.75, 1.45)[slot]
+            card = cv2.resize(heads[source], None, fx=scale, fy=scale)
+            gray = cv2.cvtColor(card, cv2.COLOR_RGB2GRAY) // 2
+            h, w = gray.shape
+            x, y, width, height = owner.F_HAND_CARD.roi_ranges[slot]
+            x += (width - w) // 2 + shift
+            y += (height - h) // 2
+            owner.device.image[y:y+h, x:x+w] = gray[:, :, None]
+        return owner
+
+    def test_missing_badge_uses_scaled_dim_cards_and_one_elimination(self):
+        for missing in (None, 0, 4):
+            owner = self.hand_frame([None if i == missing else i for i in range(5)])
+            areas = owner._deployment_hand_areas()
+            self.assertEqual(len(areas), 5)
+            for area, base in zip(areas, owner.F_HAND_CARD.roi_ranges):
+                self.assertAlmostEqual(area[0], base[0] + 10, delta=1)
+                self.assertEqual(area[1:], base[1:])
+
+    def test_missing_badge_rejects_ambiguous_or_wrong_cards(self):
+        for sources in ((None, None, 2, 3, 4), (0, 0, 2, 3, 4), (1, 0, 2, 3, 4)):
+            with self.subTest(sources=sources):
+                self.assertFalse(self.hand_frame(sources)._deployment_hand_areas())
+        owner = self.hand_frame()
+        owner.draft_selected.reverse()
+        self.assertFalse(owner._deployment_hand_areas())
+        owner.draft_selected.reverse()
+        for _, head in owner.draft_named_heads:
+            head.fill(0)
+        self.assertFalse(owner._deployment_hand_areas())
+
+    def test_anchor_always_precedes_fallback(self):
+        owner = self.hand_frame()
+        owner.runframe.return_value = [np.zeros((41, 56, 3), np.uint8)] * 5
+        with patch('tasks.DraftDuel.runtime.deployment.recover_hand_ranges') as fallback:
+            self.assertEqual(owner._deployment_hand_areas(), owner.F_HAND_CARD.matched_ranges)
+        fallback.assert_not_called()
+
+    def test_weak_rival_just_below_threshold_is_still_ambiguous(self):
+        owner = self.hand_frame()
+        areas = owner.F_HAND_CARD.roi_ranges
+        pairs = iter(range(25))
+
+        def locate(*args, threshold, **kwargs):
+            i, j = divmod(next(pairs), 5)
+            score = .71 if i == j else .69 if (i, j) == (0, 1) else 0
+            return (areas[j], score) if score >= threshold else None
+
+        with patch('tasks.DraftDuel.runtime.portrait_match.locate_portrait', side_effect=locate):
+            self.assertFalse(owner._deployment_hand_areas())
+
+    def test_drag_limit_does_not_confirm_when_hand_is_missing(self):
+        owner = self.hand_frame((None, None, 2, 3, 4))
+        owner._draft_deployment_state = {
+            'mode': 'yellow_cross', 'completed': 0, 'next_epoch': 0, 'slots': (0, 1, 2),
+            'pending': dict(index=0, name='a', epoch=0, clicked=False,
+                            drag_attempts=3, last_drag=0, cleared_after_drag=True),
+            'lineup': list('abc')}
+        owner._draft_deployment_overrides = {}
+        owner._draft_deploy_epoch = 0
+        owner._sync_draft_state = Mock(return_value=True)
+        owner._save_draft_checkpoint = Mock()
+        owner._update_deployment_clock = Mock()
+        owner.appear = lambda rule: rule is not owner._battle_info_rule()
+        owner.appear_then_click = Mock(return_value=True)
+        with patch('tasks.DraftDuel.runtime.deployment.time.sleep'), \
+                patch('tasks.DraftDuel.runtime.deployment.time.monotonic', side_effect=[0, 1, 121]):
+            self.assertFalse(owner._deploy_shikigami())
+        owner.appear_then_click.assert_not_called()
+        owner.device.press_and_drag.assert_not_called()
+
+    def test_yellow_cross_uses_fallback_after_badge_loss(self):
+        owner = self.hand_frame((None, 1, 2, 3, 4))
+        owner._save_draft_checkpoint = Mock()
+        owner._sync_draft_state = Mock(return_value=True)
+        owner._update_deployment_clock = Mock()
+        owner.appear = lambda rule: (bool(owner.appear_then_click.call_count)
+                                    if rule is owner._battle_info_rule() else True)
+        owner.appear_then_click = Mock(return_value=True)
+        owner.runframe.side_effect = lambda rule: (None if rule is owner.F_HAND_CARD
+                                                  else [(100*i, 300, 60, 40) for i in range(6)])
+        owner._selected_deployment_card = Mock(side_effect=[None, 0])
+        with patch('tasks.DraftDuel.runtime.deployment.time.sleep'), \
+                patch('tasks.DraftDuel.runtime.deployment.time.monotonic', side_effect=range(20)):
+            self.assertTrue(owner._deploy_shikigami())
+        owner.device.press_and_drag.assert_called_once()
+        source, destination = owner.device.press_and_drag.call_args.args
+        self.assertAlmostEqual(source[0], 321, delta=1)
+        self.assertEqual(destination, (30, 320))
+        owner.appear_then_click.assert_called_once_with(owner.I_SELECT_ENSURE, interval=1)
+
     def test_hand_threshold_stops_at_first_match(self):
         owner = self.owner('队员')
         for misses, score, expected in ((0, .87, [.8]), (1, .73, [.8, .7])):

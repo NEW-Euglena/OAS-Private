@@ -69,6 +69,9 @@ class DraftDuelMatchmakingMixin:
             elif cancel_returned or self._is_draft_rank_page():
                 self._observe_victory_count()
                 require_auto = getattr(self, 'draft_finished_small_games', 0) > 0
+                if not require_auto and not getattr(self, 'draft_heads', ()):
+                    # 头像仅用于手牌标志丢失时的补测，采集失败不阻止开始匹配。
+                    self._capture_draft_heads()
                 if require_auto:
                     # 每帧重新确认，点击后必须在后续截图看到 auto_right。
                     self._draft_auto_ready_after = (
