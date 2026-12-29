@@ -802,7 +802,7 @@
   "Filter": "过滤器",
   "FIFO": "先来后到",
   "Priority": "优先级",
-  "wait_10s": "等待10秒",
+  "wait_10s": "最多等待20秒",
   "window_background": "窗口后台",
   "window_message": "窗口消息",
   "lazy_mode": "怠惰模式",

@@ -135,8 +135,10 @@ class BaseTask(GlobalGameAssets, CostumeBase):
         return True
 
     def _handle_network(self):
-        """连接中等待本机配置的时长，明确断线则离开当前任务再恢复。"""
-        deadline = None
+        """连接提示消失就继续，明确断线则离开当前任务再恢复。"""
+        # 兼容原有 wait_10s 配置值，给自动重连留出额外时间。
+        wait_seconds = 20
+        started = None
         while True:
             # 网络和邀请共用同一帧批量匹配，重取截图时不递归进入任务钩子。
             self.prepare_appear_cache([self.I_NETWORK_ERROR, self.I_NETWORK_ABNORMAL,
@@ -144,13 +146,15 @@ class BaseTask(GlobalGameAssets, CostumeBase):
             if self.appear(self.I_NETWORK_ERROR):
                 raise NetworkRecoveryRequired(reconnect=True)
             if not self.appear(self.I_NETWORK_ABNORMAL):
+                if started is not None:
+                    logger.info(f'[网络] 连接提示消失，等待 {monotonic() - started:.2f} 秒')
                 return
             if self.config.global_game.emergency.when_network_abnormal == WhenNetworkAbnormal.RESTART:
                 raise NetworkRecoveryRequired()
-            if deadline is None:
-                logger.warning('[网络] 正在连接，最多等待 10 秒')
-                deadline = monotonic() + 10
-            remaining = deadline - monotonic()
+            if started is None:
+                started = monotonic()
+                logger.warning(f'[网络] 正在连接，最多等待 {wait_seconds} 秒')
+            remaining = wait_seconds - (monotonic() - started)
             if remaining <= 0:
                 raise NetworkRecoveryRequired()
             self.device.sleep(min(0.25, remaining))

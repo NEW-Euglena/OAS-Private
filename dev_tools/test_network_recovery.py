@@ -35,9 +35,17 @@ class NetworkFrameTests(unittest.TestCase):
         self.assertTrue(cm.exception.reconnect)
         task._burst.assert_not_called()
 
-    def test_original_wait_10s_setting(self):
+    def test_existing_wait_setting_recovers_after_ten_seconds(self):
+        task = self.make_task([BaseTask.I_NETWORK_ABNORMAL] * 2 + ['恢复'])
+        with patch('tasks.base_task.monotonic', side_effect=[0, 0, 11, 11.17]), \
+                patch('tasks.base_task.logger.info') as info:
+            self.assertEqual(task.screenshot(), '恢复')
+        self.assertIn('11.17', str(info.call_args))
+        self.assertEqual(task.device.sleep.call_count, 2)
+
+    def test_network_wait_times_out_at_twenty_seconds(self):
         task = self.make_task([BaseTask.I_NETWORK_ABNORMAL] * 3)
-        with patch('tasks.base_task.monotonic', side_effect=[0, 0, 9.9, 10]), \
+        with patch('tasks.base_task.monotonic', side_effect=[0, 0, 19.9, 20]), \
                 self.assertRaises(NetworkRecoveryRequired) as cm:
             task.screenshot()
         self.assertFalse(cm.exception.reconnect)
