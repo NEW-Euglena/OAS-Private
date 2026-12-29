@@ -200,12 +200,14 @@ async def config_rename(old_name: str = '', new_name: str = ''):
     """
     if old_name == new_name or new_name == '':
         return False
-    if old_name in mm.script_process:
-        if mm.script_process[old_name].state != ScriptState.INACTIVE:
-            mm.script_process[old_name].stop()
-        del mm.script_process[old_name]
+    if ConfigManager.config_path(new_name).exists():
+        raise HTTPException(status_code=400, detail='Rename failed')
+    process = mm.script_process.get(old_name)
+    if process and process.state != ScriptState.INACTIVE:
+        await process.stop(manual=True)
     if not mm.rename(old_name, new_name):
         raise HTTPException(status_code=400, detail='Rename failed')
+    mm.script_process.pop(old_name, None)
     return True
 
 
@@ -218,12 +220,12 @@ async def config_delete(name: str = ''):
     """
     if name == '' or name == 'template':
         raise HTTPException(status_code=400, detail='Delete failed')
-    if name in mm.script_process:
-        if mm.script_process[name].state != ScriptState.INACTIVE:
-            mm.script_process[name].stop()
-        del mm.script_process[name]
+    process = mm.script_process.get(name)
+    if process and process.state != ScriptState.INACTIVE:
+        await process.stop(manual=True)
     if not mm.delete(name):
         raise HTTPException(status_code=400, detail='Delete failed')
+    mm.script_process.pop(name, None)
     return True
 
 
@@ -363,14 +365,30 @@ async def script_task(script_name: str, task: str, group: str, argument: str, ty
 
 @script_app.put('/{script_name}/{task}/sync_next_run')
 async def sync_next_run(script_name: str, task: str, target_dt: str):
-    if script_name not in mm.script_process:
+    # 改名后或尚未建立 WebSocket 时，配置可能还没有对应的进程对象。
+    try:
+        script_name = ConfigManager.validate_config_name(script_name, allow_template=False)
+    except ConfigNameError:
+        return False
+    if not ConfigManager.config_path(script_name).is_file():
         return False
     config = mm.config_cache(script_name)
-    target = datetime.strptime(target_dt, '%Y-%m-%d %H:%M:%S') if target_dt else None
-    config.task_delay(task=task, success=True, target=target)
-    script_process = mm.script_process[script_name]
-    config.get_next()
-    await script_process.broadcast_state({"schedule": config.get_schedule_data()})
+    task_config = getattr(config.model, convert_to_underscore(task), None)
+    if getattr(task_config, 'scheduler', None) is None:
+        return False
+    if target_dt:
+        # 指定时刻不参与成功间隔取最小值，也不受服务器刷新时间和随机浮动影响。
+        try:
+            target = datetime.strptime(target_dt, '%Y-%m-%d %H:%M:%S')
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail='指定执行时间无效') from exc
+        config.task_delay(task=task, server=False, target=target)
+    else:
+        config.task_delay(task=task, success=True)
+    script_process = mm.script_process.get(script_name)
+    if script_process:
+        config.get_next()
+        await script_process.broadcast_state({"schedule": config.get_schedule_data()})
     return True
 
 
