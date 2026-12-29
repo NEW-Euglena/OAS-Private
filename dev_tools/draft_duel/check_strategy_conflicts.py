@@ -19,6 +19,37 @@ def make_owner(mode=DraftMatchMode.CAPTAIN):
 
 
 class TestDraftConstraints(TestCase):
+    def test_secondary_damage_does_not_fill_main_damage_slots(self):
+        helpers = ('浮世青行灯', '鲸汐千姬', '鸦天狗', '海坊主', '食发鬼')
+        counts = lineup.composition_counts(helpers)
+        self.assertEqual(counts['damage'], 0)
+        self.assertEqual(counts['weak_damage'], 0)
+        self.assertEqual(lineup.composition_counts(helpers, drafting=True)['damage'], 5)
+        self.assertTrue(lineup.is_fire_supplier('鲸汐千姬'))
+        self.assertIn('sustain', lineup.role_tags(lineup.CATALOG['海坊主']))
+        self.assertIn('control', lineup.role_tags(lineup.CATALOG['食发鬼']))
+        self.assertIn('缺少输出', lineup.conflicts(helpers, drafting=True))
+        self.assertFalse(lineup.conflicts(('不知火', '鸦天狗')))
+        self.assertEqual(lineup.composition_counts((*helpers, '莹草', '季'))['damage'], 2)
+
+    def test_rule_lineup_keeps_fire_and_two_primary_attackers(self):
+        own = ('卑弥呼', '苍风一目连', '追月神', '烟烟罗', '麓铭大岳丸')
+        peer = ('神无月', '玉藻前', '市加美', '食发鬼', '浮世青行灯')
+        left, right = policy.plan_duel_lineup(None, own, peer, field_weights={})
+        counts = lineup.composition_counts(left + right)
+        self.assertGreaterEqual(counts['fire'], 2)
+        self.assertGreaterEqual(counts['damage'], 2)
+
+    def test_joint_plan_requires_real_damage_when_available(self):
+        own = ('鲸汐千姬', '辉夜姬', '海坊主', '天照')
+        peer = ('追月神', '食发鬼', '浮世青行灯')
+        with patch.object(policy, '_rows', side_effect=lambda names, _: {n: {'name': n} for n in names}), \
+                patch.object(policy, '_score', return_value=0.):
+            weights = {'鲸汐千姬': 100, '海坊主': 100, '辉夜姬': 100}
+            left, right = policy.plan_duel_lineup(None, own, peer, field_weights=weights)
+            self.assertIn('天照', left)
+            self.assertEqual(set(right), set(peer))
+
     def test_explicit_short_aliases_without_short_fuzzy_match(self):
         for raw, target in [('弈', '奕'), ('萤草', '莹草'), ('晨晖惠比寿', '晨辉惠比寿'),
                             ('晴思日和坊', '情思日和坊'), ('渺念萤草', '渺念萤草')]:

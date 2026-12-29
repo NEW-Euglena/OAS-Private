@@ -53,6 +53,8 @@ ENEMY_SUMMON = frozenset({'丑时之女', '小袖之手', '缚骨清姬', '绘�
 SHIRANUI_PARTNERS = frozenset({'鸦天狗', '酒吞童子', '吸血姬', '姑获鸟', '鬼切', '化鲸',
                               '久次良', '鬼童丸', '待宵姑获鸟', '食灵', '心狩鬼女红叶', '猫川'})
 KAORU_CONFLICTS = frozenset({'铃彦姬', '季', '百羽凤凰火'})
+# 选卡时保留补伤害的价值，检查双方缺输出及最终上阵时不占主输出位。
+SECONDARY_DAMAGE = frozenset({'浮世青行灯', '鲸汐千姬', '鸦天狗', '海坊主', '食发鬼'})
 USER_ROLES = {
     '梦山白藏主': {'support'},
     '灼华桃花妖': {'sustain'},
@@ -596,15 +598,19 @@ def role_diversity_score(counts: Mapping[str, int]) -> float:
 
 
 def composition_counts(names: Iterable[str], catalog: Mapping[str, Entry] = CATALOG,
-                       defenses: Mapping[str, int] | None = None) -> dict[str, int]:
+                       defenses: Mapping[str, int] | None = None, *, drafting: bool = False) -> dict[str, int]:
     """按用户公式统计编排位：2 打火 + 2 输出 + 1 治疗/盾 + 1 控制或拉条。
 
-    输出按角色标签计, 不看胜率(胜率低的输出只降评分, 不能让公式永远凑不齐);
+    初选按伤害标签估算候选价值，最终编排只统计主输出，不因胜率低而去掉主输出标签。
     强力增伤算"万能辅助位", 同时顶治疗/盾位和控制/拉条位(protect/flex 各 +1)。
     """
     names = list(names)
     defens = defenses or {}
     tags = [role_tags(catalog[name], defense=defens.get(name)) for name in names]
+    if not drafting:
+        for name, roles in zip(names, tags):
+            if name in SECONDARY_DAMAGE:
+                roles.discard('damage')
     raw_counts = Counter(role for card_tags in tags for role in card_tags)
     weak_damage = sum('damage' in tag and not _winrate_ok(name, 0.45)
                       for tag, name in zip(tags, names))
@@ -639,11 +645,11 @@ def conflicts(names, *, drafting=False, late=True):
         costs['薰与锁血式神冲突'] = (5 if drafting else 8) * len(cards & KAORU_CONFLICTS)
     if drafting and late:
         # 双端按所有已选牌补缺，保留本地无火核心和初音未来的角色定义。
-        tags = [role_tags(CATALOG[n]) for n in cards if n in CATALOG]
-        fire = sum('fire' in tag for tag in tags)
+        counts = composition_counts(cards.intersection(CATALOG))
+        fire = counts['fire']
         if fire < FIRE_TARGET and len(cards & NO_FIRE_CORE) < 2:
             costs['打火不足'] = 10 if not fire else 3
-        if not any('damage' in tag for tag in tags):
+        if not counts['damage']:
             costs['缺少输出'] = 12
     return costs
 
@@ -659,7 +665,7 @@ def team_score(names: Iterable[str], catalog: Mapping[str, Entry] = CATALOG,
         raise ValueError(f'未知式神: {unknown}')
     speeds = speeds or {}
     defenses = defenses or {}
-    tags = [role_tags(catalog[name], defense=defenses.get(name)) for name in team]
+    counts = composition_counts(team, catalog, defenses, drafting=drafting)
     score = sum(strength_points(catalog[name], team, speed=speeds.get(name),
                             defense=defenses.get(name))
                 # 百科胜率是大样本实战信号, 权重放大到 3 倍, 压过直觉/推荐名单
@@ -670,14 +676,13 @@ def team_score(names: Iterable[str], catalog: Mapping[str, Entry] = CATALOG,
                    else 0)
                 for name in team)
     for role, value in ROLE_POINTS.items():
-        count = sum(role in item for item in tags)
+        count = counts[role]
         if count:
             score += value
             if role == 'damage' and count >= 2:
                 score += 4
     # 编排公式（用户口径）：2 打火 + 2 输出 + 1 治疗/盾 + 1 控制或拉条,
     # 强力增伤可以顶掉后两个辅助位；无火/无输出重罚, 超编递减。
-    counts = composition_counts(team, catalog, defenses)
     fire_count = counts['fire']
     damage_count = counts['damage']
     score += 18 * min(fire_count, 2) - 16 * max(0, fire_count - 2)
@@ -818,7 +823,7 @@ def _rank_picks(offers: Iterable[str], team: Iterable[str] = (), *,
         return list(dict.fromkeys(pool + strong_pool))
 
     formula_allowed = len(current) >= 1
-    counts = composition_counts(current, catalog, defenses)
+    counts = composition_counts(current, catalog, defenses, drafting=True)
     fire_short = max(0, FIRE_TARGET - counts['fire'])
 
     # 编排优先序（用户口径）：强输出 > 补到 2 打火 > 补到 2 输出 >
