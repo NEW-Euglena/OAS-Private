@@ -26,6 +26,24 @@ class DemonEncounterChallengeCountTests(unittest.TestCase):
                                                   call(t._reward_exclude_click, interval=0.8)])
         t.run_general_battle.assert_not_called()
 
+    def test_second_challenge_uses_remaining_count_on_map(self):
+        for reading, battles in (((0, 2, 2), 1), ((1, 1, 2), 2), ((2, 0, 2), 2),
+                                 ((1, 0, 1), 1), ((0, 0, 0), 1), ((3, -1, 2), 1)):
+            with self.subTest(reading=reading):
+                t = ScriptTask.__new__(ScriptTask)
+                t.conf = SimpleNamespace(best_demon_boss_config=SimpleNamespace())
+                t.device = Mock()
+                battle = [None, t.I_BOSS_FIRE, t.I_BOSS_GATHER, t.I_DE_WIN]
+                frames = iter(battle + [t.I_DE_LOCATION] + battle)
+                t.screenshot = lambda: setattr(t.device, 'image', next(frames))
+                t.appear = lambda rule: rule is t.device.image
+                t._finish_boss_result = Mock()
+                with patch('tasks.DemonEncounter.script_task.time.sleep'), \
+                     patch.object(t.O_DE_CHALLENGE_COUNT, 'ocr', return_value=reading) as ocr:
+                    t.execute_boss()
+                ocr.assert_called_once_with(t.I_DE_LOCATION)
+                self.assertEqual(t._finish_boss_result.call_count, battles)
+
     def test_evaluation_panel_still_checks_title_and_exits_to_map(self):
         t = ScriptTask.__new__(ScriptTask)
         t.device = Mock(image=t.I_BOSS_DONE_CHECK)
@@ -41,9 +59,10 @@ class DemonEncounterChallengeCountTests(unittest.TestCase):
         cases = (
             ('首帧仍有次数', [(1, 0, 1)], True),
             ('暂时读成零，次帧恢复', [(0, 1, 1), (1, 0, 1)], True),
-            ('三帧确认无剩余次数', [(0, 2, 2)] * 3, False),
-            ('有一帧无法解析，不能确认零', [(0, 1, 1), (0, 0, 0), (0, 1, 1)], True),
-            ('三帧都无法解析，按原逻辑继续', [(0, 0, 0)] * 3, True),
+            ('第六秒从零刷新为两次', [(0, 1, 1)] * 3 + [(2, 0, 2)], True),
+            ('四帧确认无剩余次数', [(0, 2, 2)] * 4, False),
+            ('有一帧无法解析，不能确认零', [(0, 1, 1), (0, 0, 0), (0, 1, 1), (0, 1, 1)], True),
+            ('四帧都无法解析，按原逻辑继续', [(0, 0, 0)] * 4, True),
         )
         for name, readings, should_enter in cases:
             with self.subTest(name=name):
@@ -68,7 +87,7 @@ class DemonEncounterChallengeCountTests(unittest.TestCase):
                             task.run()
 
                 self.assertEqual(ocr.call_args_list, [call(frame) for frame in frames])
-                self.assertEqual(delay.call_args_list, [call(1)] * (len(readings) - 1))
+                self.assertEqual(delay.call_args_list, [call(2)] * (len(readings) - 1))
                 if should_enter:
                     task.execute_lantern.assert_called_once_with()
                     task.execute_boss.assert_called_once_with()

@@ -75,12 +75,12 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
 
     def _check_challenge_count(self) -> bool:
         """
-        读地图顶部的「今日挑战次数」，连续三帧确认无剩余次数才返回 False。
+        进图立即读取「今日挑战次数」，之后每隔 2 秒复核，连续四帧为零才结束。
         """
         zero_reads = 0
-        for attempt in range(3):
+        for attempt in range(4):
             if attempt:
-                sleep(1)
+                sleep(2)
             self.screenshot()
             current, _used, total = self.O_DE_CHALLENGE_COUNT.ocr(self.device.image)
             if total > 0:
@@ -88,10 +88,10 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                 if current > 0:
                     return True
                 zero_reads += 1
-        if zero_reads == 3:
-            logger.info('[逢魔] 连续三帧确认首领挑战次数为 0，结束任务')
+        if zero_reads == 4:
+            logger.info('[逢魔] 连续四帧确认首领挑战次数为 0，结束任务')
             return False
-        logger.warning('[逢魔] 未能连续三帧确认挑战次数为 0，继续尝试挑战')
+        logger.warning('[逢魔] 未能连续四帧确认挑战次数为 0，继续尝试挑战')
         return True
 
     def execute_boss(self):
@@ -198,18 +198,16 @@ class ScriptTask(GameUi, GeneralBattle, DemonEncounterAssets, SwitchSoul):
                     continue
             return True
 
-        # 活动期间(截止 9 月 26 日)首领每日可挑战两次：第一次必定挑战,
-        # 第二次挑战前回到地图读取顶部「今日挑战次数」, 总数为 2 且有剩余才继续;
-        # 活动结束后总数恢复为 1, 或识别失败时, 均保持原来的单次挑战行为
+        # 地图显示「剩余次数/总次数」，仅在每日可挑战两次且仍有剩余时再打一次。
         for challenge in range(1, 3):
             logger.hr(f'首领挑战 第 {challenge} 次', 2)
             if challenge > 1:
                 self.screenshot()
-                current, remain, total = self.O_DE_CHALLENGE_COUNT.ocr(self.device.image)
-                if total != 2 or remain < 1:
-                    logger.info(f'[逢魔] 今日首领挑战次数 ({current}/{total}), 不进行额外挑战')
+                remaining, _used, total = self.O_DE_CHALLENGE_COUNT.ocr(self.device.image)
+                if total != 2 or not 0 < remaining <= total:
+                    logger.info(f'[逢魔] 今日首领挑战次数 ({remaining}/{total}), 不进行额外挑战')
                     break
-                logger.info(f'[逢魔] 今日首领挑战次数 ({current}/{total}), 继续挑战')
+                logger.info(f'[逢魔] 今日首领挑战次数 ({remaining}/{total}), 继续挑战')
             fail_count = 0
             while True:
                 if fail_count >= 5:
