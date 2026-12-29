@@ -3,7 +3,7 @@
 # 脚本进程
 # github https://github.com/runhey
 import multiprocessing
-from asyncio import QueueEmpty, CancelledError, sleep
+from asyncio import QueueEmpty, CancelledError, sleep, to_thread
 from datetime import datetime
 from enum import Enum
 from threading import Lock
@@ -53,9 +53,7 @@ class ScriptProcess(ScriptWSManager):
         return message
 
     async def start(self):
-        self.state = ScriptState.RUNNING
-        await self.broadcast_state({"state": self.state})
-        # 检查与记录子进程必须原子完成, 防止并发请求重复启动
+        # 先在锁内完成进程操作，再通知前端，避免广播期间收到相反的启停请求。
         with self._lifecycle_lock:
             if self._process is not None and self._process.is_alive():
                 logger.warning(f'[脚本进程] 脚本 {self.config_name} 已在运行，忽略重复启动')
@@ -64,27 +62,42 @@ class ScriptProcess(ScriptWSManager):
                 self._process.join(timeout=0)
                 self._process.close()
                 self._process = None
-            self._process = _SCRIPT_PROCESS_CONTEXT.Process(
+            self.state = ScriptState.INACTIVE
+            process = _SCRIPT_PROCESS_CONTEXT.Process(
                 target=func,
                 args=(self.config_name, self.state_queue, self.log_pipe_in,),
                 name=self.config_name,
                 daemon=True,
             )
-            self._process.start()
-
+            process.start()
+            self._process = process
+            self.state = ScriptState.RUNNING
+        await self.broadcast_state({"state": self.state})
 
     async def stop(self, *, manual: bool = False):
-        self.state = ScriptState.INACTIVE
+        await to_thread(self._stop_process, manual)
         await self.broadcast_state({"state": self.state})
+
+    def _stop_process(self, manual: bool):
         with self._lifecycle_lock:
-            if self._process is None:
+            process = self._process
+            if process is None:
+                self.state = ScriptState.INACTIVE
                 logger.warning(f'[脚本进程] 脚本 {self.config_name} 进程已被移除')
                 return
-            if not self._process.is_alive():
+            running = process.is_alive()
+            if running:
+                process.terminate()
+            # 只有确认退出后，才允许关闭句柄、改名或删除对应配置。
+            process.join(timeout=3)
+            if process.is_alive():
+                raise TimeoutError(f'脚本 {self.config_name} 停止超时')
+            process.close()
+            self._process = None
+            self.state = ScriptState.INACTIVE
+            if not running:
                 logger.warning(f'[脚本进程] 脚本 {self.config_name} 未在运行')
                 return
-            self._process.terminate()
-            self._process = None
             # 强制终止后子进程没有机会写收尾日志，只在已有的实例日志中追加停止原因。
             now = datetime.now()
             path = LogStatsService._log_path(normalize_log_name(self.config_name), now.date())

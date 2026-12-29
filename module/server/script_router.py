@@ -190,6 +190,15 @@ async def config_task_copy_json(config_name: str, task_name: str):
         raise HTTPException(status_code=400, detail=str(e))
 
 
+async def _stop_before_config_change(name: str):
+    process = mm.script_process.get(name)
+    if process and process.state != ScriptState.INACTIVE:
+        await process.stop(manual=True)
+        # 通知前端期间可能收到新的启动请求，不改动重新投入使用的配置。
+        if mm.script_process.get(name) is not process or process.state != ScriptState.INACTIVE:
+            raise HTTPException(status_code=409, detail='脚本状态已变化，请确认停止后重试')
+
+
 @script_app.put('/config')
 async def config_rename(old_name: str = '', new_name: str = ''):
     """
@@ -202,9 +211,7 @@ async def config_rename(old_name: str = '', new_name: str = ''):
         return False
     if ConfigManager.config_path(new_name).exists():
         raise HTTPException(status_code=400, detail='Rename failed')
-    process = mm.script_process.get(old_name)
-    if process and process.state != ScriptState.INACTIVE:
-        await process.stop(manual=True)
+    await _stop_before_config_change(old_name)
     if not mm.rename(old_name, new_name):
         raise HTTPException(status_code=400, detail='Rename failed')
     mm.script_process.pop(old_name, None)
@@ -220,9 +227,7 @@ async def config_delete(name: str = ''):
     """
     if name == '' or name == 'template':
         raise HTTPException(status_code=400, detail='Delete failed')
-    process = mm.script_process.get(name)
-    if process and process.state != ScriptState.INACTIVE:
-        await process.stop(manual=True)
+    await _stop_before_config_change(name)
     if not mm.delete(name):
         raise HTTPException(status_code=400, detail='Delete failed')
     mm.script_process.pop(name, None)
@@ -451,6 +456,8 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
     try:
         await script_process.send_json(websocket, {"state": script_process.state})
         log_ws_event(f"ws[{script_name}] connect state: {script_process.state}")
+        if mm.script_process.get(script_name) is not script_process:
+            return await script_process.disconnect(websocket)
         config = mm.config_cache(script_name)
         config.get_next()
         schedule_data = config.get_schedule_data()
@@ -459,6 +466,9 @@ async def websocket_endpoint(websocket: WebSocket, script_name: str):
         while True:
             # 初次进入，广播state schedule
             data = await websocket.receive_text()
+            # 改名、删除或同名重建后，旧连接不再有权启动原来的进程。
+            if mm.script_process.get(script_name) is not script_process:
+                return await script_process.disconnect(websocket)
             log_ws_event(f"ws[{script_name}] msg: {data}")
             if data == 'get_state':
                 await script_process.broadcast_state({"state": script_process.state})

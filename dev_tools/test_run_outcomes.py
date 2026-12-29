@@ -79,7 +79,7 @@ class RunOutcomeTests(unittest.TestCase):
                 process._lifecycle_lock = Lock()
                 process.broadcast_state = AsyncMock()
                 process._process = Mock()
-                process._process.is_alive.return_value = True
+                process._process.is_alive.side_effect = [True, False]
                 asyncio.run(process.stop(manual=manual))
                 after = path.read_text(encoding='utf8')
                 self.assertEqual(run_record(after.splitlines())['status'], status)

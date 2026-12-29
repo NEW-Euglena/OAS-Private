@@ -5,15 +5,16 @@ import unittest
 from datetime import datetime, time, timedelta
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
-from fastapi import HTTPException
+from fastapi import HTTPException, WebSocketDisconnect
 
 from module.config.config import Config
 from module.config.config_model import ConfigModel
 from module.server.config_manager import ConfigManager
-from module.server.script_process import ScriptState
+from module.server.script_process import ScriptProcess, ScriptState
 
 
 class ScriptScheduleTests(unittest.IsolatedAsyncioTestCase):
@@ -39,11 +40,142 @@ class ScriptScheduleTests(unittest.IsolatedAsyncioTestCase):
                                        broadcast_state=AsyncMock())
         self.manager.script_process = {'demo': self.process}
 
+    def lifecycle(self, child=None):
+        process = ScriptProcess.__new__(ScriptProcess)
+        process.config_name = 'demo'
+        process._process = child
+        process.state = ScriptState.RUNNING if child else ScriptState.INACTIVE
+        process.state_queue = process.log_pipe_in = Mock()
+        process._lifecycle_lock = Lock()
+        process.broadcast_state = AsyncMock()
+        self.manager.script_process['demo'] = process
+        logs = patch('module.server.log_stats.LOG_ROOT', self.file.parent)
+        logs.start()
+        self.addCleanup(logs.stop)
+        return process
+
+    async def test_stop_during_start_broadcast_leaves_no_running_child(self):
+        process = self.lifecycle()
+
+        async def notify(data):
+            if data['state'] == ScriptState.RUNNING:
+                await self.api['script_stop']('demo')
+
+        process.broadcast_state.side_effect = notify
+        with patch('module.server.script_process._SCRIPT_PROCESS_CONTEXT.Process') as create:
+            child = create.return_value
+            child.is_alive.side_effect = [True, False]
+            await self.api['script_start']('demo')
+        self.assertIsNone(process._process)
+        self.assertEqual(process.state, ScriptState.INACTIVE)
+        child.terminate.assert_called_once()
+        child.close.assert_called_once()
+
+    async def test_restart_during_stop_notification_keeps_new_child(self):
+        old = Mock()
+        old.is_alive.side_effect = [True, False]
+        process = self.lifecycle(old)
+
+        async def notify(data):
+            if data['state'] == ScriptState.INACTIVE:
+                await self.api['script_start']('demo')
+
+        process.broadcast_state.side_effect = notify
+        with patch('module.server.script_process._SCRIPT_PROCESS_CONTEXT.Process') as create:
+            await self.api['script_stop']('demo')
+        old.terminate.assert_called_once()
+        old.close.assert_called_once()
+        self.assertIs(process._process, create.return_value)
+        self.assertEqual(process.state, ScriptState.RUNNING)
+        create.return_value.start.assert_called_once()
+
+    async def test_start_failure_never_reports_running(self):
+        process = self.lifecycle()
+        with patch('module.server.script_process._SCRIPT_PROCESS_CONTEXT.Process') as create:
+            create.return_value.start.side_effect = OSError('启动失败')
+            with self.assertRaises(OSError):
+                await self.api['script_start']('demo')
+        self.assertEqual(process.state, ScriptState.INACTIVE)
+        self.assertIsNone(process._process)
+        process.broadcast_state.assert_not_awaited()
+
+    async def test_stop_timeout_keeps_file_and_child_for_retry(self):
+        old = Mock()
+        old.is_alive.return_value = True
+        process = self.lifecycle(old)
+        with self.assertRaises(TimeoutError):
+            await self.api['config_delete']('demo')
+        self.assertTrue(self.file.is_file())
+        self.assertIs(self.manager.script_process['demo'], process)
+        self.assertIs(process._process, old)
+        self.assertEqual(process.state, ScriptState.RUNNING)
+        old.join.assert_called_once()
+        old.close.assert_not_called()
+        process.broadcast_state.assert_not_awaited()
+
+    async def test_restart_while_renaming_preserves_original_config(self):
+        old = Mock()
+        old.is_alive.side_effect = [True, False]
+        process = self.lifecycle(old)
+
+        async def notify(data):
+            if data['state'] == ScriptState.INACTIVE:
+                await self.api['script_start']('demo')
+
+        process.broadcast_state.side_effect = notify
+        with patch('module.server.script_process._SCRIPT_PROCESS_CONTEXT.Process') as create, \
+                self.assertRaises(HTTPException) as exc:
+            await self.api['config_rename']('demo', 'new')
+        self.assertEqual(exc.exception.status_code, 409)
+        self.assertTrue(self.file.is_file())
+        self.assertIs(self.manager.script_process['demo'], process)
+        self.assertIs(process._process, create.return_value)
+
+    async def test_old_websocket_cannot_restart_a_removed_instance(self):
+        process = self.process
+        process.connect = AsyncMock()
+        process.send_json = AsyncMock()
+        process.disconnect = AsyncMock()
+        process.start = AsyncMock()
+        process.stop.side_effect = lambda **kwargs: setattr(process, 'state', ScriptState.INACTIVE)
+        commands = iter(('stop', 'start'))
+
+        async def receive():
+            command = next(commands, None)
+            if command is None:
+                raise WebSocketDisconnect()
+            if command == 'start':
+                await self.api['config_delete']('demo')
+            return command
+
+        socket = SimpleNamespace(receive_text=receive)
+        handler = self.api['websocket_endpoint']
+        with patch.dict(handler.__globals__, log_ws_event=Mock()):
+            await handler(socket, 'demo')
+        process.stop.assert_awaited_once_with(manual=True)
+        self.assertFalse(self.file.exists())
+        process.start.assert_not_called()
+        process.disconnect.assert_awaited_once_with(socket)
+
+    async def test_replaced_websocket_skips_initial_config_read(self):
+        process = self.process
+        process.connect = AsyncMock()
+        process.disconnect = AsyncMock()
+        process.send_json = AsyncMock(side_effect=lambda *_: self.manager.script_process.update(demo=Mock()))
+        socket = Mock()
+        handler = self.api['websocket_endpoint']
+        with patch.dict(handler.__globals__, log_ws_event=Mock()), \
+                patch.object(self.manager, 'config_cache') as read:
+            await handler(socket, 'demo')
+        read.assert_not_called()
+        process.disconnect.assert_awaited_once_with(socket)
+
     async def test_rename_and_delete_wait_before_removing_process_and_file(self):
         async def stopping(*, manual):
             self.assertTrue(manual)
             self.assertIs(self.manager.script_process['demo'], self.process)
             self.assertTrue(self.file.is_file())
+            self.process.state = ScriptState.INACTIVE
 
         self.process.stop.side_effect = stopping
         self.assertTrue(await self.api['config_rename']('demo', 'new'))
@@ -51,6 +183,7 @@ class ScriptScheduleTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('demo', self.manager.script_process)
         self.assertTrue(await self.api['config_rename']('new', 'demo'))
         self.manager.script_process['demo'] = self.process
+        self.process.state = ScriptState.RUNNING
         self.process.stop.reset_mock()
         self.assertTrue(await self.api['config_delete']('demo'))
         self.process.stop.assert_awaited_once()
