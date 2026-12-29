@@ -11,9 +11,9 @@ from win32print import GetDeviceCaps
 from win32process import GetWindowThreadProcessId
 from win32gui import (GetWindowText, EnumWindows, FindWindow, FindWindowEx,
                       IsWindow, GetWindowRect, GetWindowDC, DeleteObject,
-                      SetForegroundWindow, IsWindowVisible, GetDC, GetParent,
+                      SetForegroundWindow, IsWindowVisible, GetDC, ReleaseDC, GetParent,
                       EnumChildWindows)
-from win32con import (SRCCOPY, DESKTOPHORZRES, DESKTOPVERTRES, WM_LBUTTONUP,
+from win32con import (SRCCOPY, DESKTOPHORZRES, WM_LBUTTONUP,
                       WM_LBUTTONDOWN, WM_ACTIVATE, WA_ACTIVE, MK_LBUTTON,
                       WM_NCHITTEST, WM_SETCURSOR, HTCLIENT, WM_MOUSEMOVE)
 from module.config.config import Config
@@ -66,14 +66,11 @@ def window_scale_rate() -> float:
     :return:
     """
     hDC = GetDC(0)
-    # 物理上（真实的）的 横纵向分辨率
-    wReal = GetDeviceCaps(hDC, DESKTOPHORZRES)
-    hReal = GetDeviceCaps(hDC, DESKTOPVERTRES)
-    # 缩放后的 分辨率
-    wAfter = GetSystemMetrics(0)
-    hAfter = GetSystemMetrics(1)
-    # print(wReal, wAfter)
-    return round(wReal / wAfter, 2)
+    try:
+        width = GetDeviceCaps(hDC, DESKTOPHORZRES)
+    finally:
+        ReleaseDC(0, hDC)
+    return round(width / GetSystemMetrics(0), 2)
 
 
 class WindowNode(NodeMixin):
@@ -578,15 +575,7 @@ class Handle(DesktopWindow):
         获取window的系统缩放 一般是1
         :return:
         """
-        hDC = GetDC(0)
-        # 物理上（真实的）的 横纵向分辨率
-        wReal = GetDeviceCaps(hDC, DESKTOPHORZRES)
-        hReal = GetDeviceCaps(hDC, DESKTOPVERTRES)
-        # 缩放后的 分辨率
-        wAfter = GetSystemMetrics(0)
-        hAfter = GetSystemMetrics(1)
-        # print(wReal, wAfter)
-        return round(wReal / wAfter, 2)
+        return window_scale_rate()
 
 
     @classmethod

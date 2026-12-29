@@ -1,6 +1,8 @@
 # This Python file uses the following encoding: utf-8
 # @author runhey
 # github https://github.com/runhey
+from contextlib import ExitStack
+
 import cv2
 from numpy import frombuffer, uint8, array, random
 import numpy as np
@@ -10,7 +12,7 @@ from math import dist
 from cached_property import cached_property
 from win32gui import (GetWindowText, EnumWindows, FindWindow, FindWindowEx,
                       IsWindow, IsIconic, ShowWindow, GetWindowRect,
-                      GetWindowDC, DeleteObject, SetForegroundWindow,
+                      GetWindowDC, ReleaseDC, DeleteObject, SetForegroundWindow,
                       IsWindowVisible, GetDC, GetParent, EnumChildWindows,
                       SetForegroundWindow, GetClientRect)
 from win32con import (SRCCOPY, DESKTOPHORZRES, DESKTOPVERTRES, WM_LBUTTONUP,
@@ -34,6 +36,25 @@ from module.device.method.desktop_impl import dpi_awareness
 
 
 
+def _capture_bitblt(hwnd, dc, width, height):
+    """窗口 DC 归还给原窗口，内存 DC 和位图由截图方释放。"""
+    with ExitStack() as cleanup:
+        cleanup.callback(ReleaseDC, hwnd, dc)
+        source = CreateDCFromHandle(dc)
+        memory = source.CreateCompatibleDC()
+        cleanup.callback(memory.DeleteDC)
+        bitmap = CreateBitmap()
+        bitmap.CreateCompatibleBitmap(source, width, height)
+        cleanup.callback(DeleteObject, bitmap.GetHandle())
+        # 逆序清理时先选回原位图，否则仍被选中的位图无法删除。
+        previous = memory.SelectObject(bitmap)
+        cleanup.callback(memory.SelectObject, previous)
+        memory.BitBlt((0, 0), (width, height), source, (0, 0), SRCCOPY)
+        pixels = bitmap.GetBitmapBits(True)
+    bgra = frombuffer(pixels, dtype=uint8).reshape(height, width, 4)
+    return cv2.cvtColor(bgra, cv2.COLOR_BGRA2RGB)
+
+
 class Window(Handle):
 
     # 桌面模式鼠标移动：每 N 像素取一个轨迹点，并限制单次移动的点数上限，
@@ -54,14 +75,16 @@ class Window(Handle):
         窗口句柄重试一次，仍失败转 GameNotRunningError 走调度器的重启恢复。
         """
         try:
-            return GetWindowDC(self.screenshot_handle_num)
+            hwnd = self.screenshot_handle_num
+            return hwnd, GetWindowDC(hwnd)
         except Exception as e:
             logger.warning(f'[设备-截图] 获取窗口 DC 失败: {e}')
             if not self.refresh_handle():
                 raise GameNotRunningError(f'模拟器窗口句柄失效且无法重新解析: {e}')
             logger.warning('[设备-截图] 已重新解析窗口句柄，重试截屏')
             try:
-                return GetWindowDC(self.screenshot_handle_num)
+                hwnd = self.screenshot_handle_num
+                return hwnd, GetWindowDC(hwnd)
             except Exception as e2:
                 raise GameNotRunningError(f'模拟器窗口句柄重解析后仍无法获取 DC: {e2}')
 
@@ -93,40 +116,8 @@ class Window(Handle):
         self._restore_emulator_if_minimized()
         widthScreen, heightScreen = self.screenshot_size
         # 返回句柄窗口的设备环境，覆盖整个窗口，包括非客户区，标题栏，菜单，边框
-        hwndDc = self._get_window_dc_with_retry()
-        # 创建设备描述表
-        mfcDc = CreateDCFromHandle(hwndDc)
-        # 创建内存设备描述表
-        saveDc = mfcDc.CreateCompatibleDC()
-        # 创建位图对象准备保存图片
-        saveBitMap = CreateBitmap()
-        # 为bitmap开辟存储空间
-        saveBitMap.CreateCompatibleBitmap(mfcDc, widthScreen, heightScreen)
-        # 将截图保存到saveBitMap中
-        saveDc.SelectObject(saveBitMap)
-        # 保存bitmap到内存设备描述表
-        saveDc.BitBlt((0, 0), (widthScreen, heightScreen), mfcDc, (0, 0), SRCCOPY)
-
-        # 保存图像
-        signedIntsArray = saveBitMap.GetBitmapBits(True)
-        imgSrceen = frombuffer(signedIntsArray, dtype='uint8')
-        imgSrceen.shape = (heightScreen, widthScreen, 4)
-        # 这点很重要 在alas中图片以np.ndarray（RGB）的顺序存储。但是opencv是以BGR
-        imgSrceen = cv2.cvtColor(imgSrceen, cv2.COLOR_BGR2RGB)
-        # imgSrceen = cv2.resize(imgSrceen, (win_size[0], win_size[1]))
-        # 很奇怪的
-
-        # # 测试显示截图图片
-        # cv2.namedWindow('imgSrceen')  # 命名窗口
-        # cv2.imshow("imgSrceen", imgSrceen)  # 显示
-        # cv2.waitKey(0)
-        # cv2.destroyAllWindows()
-
-        # 内存释放
-        DeleteObject(saveBitMap.GetHandle())
-        saveDc.DeleteDC()
-        mfcDc.DeleteDC()
-        return imgSrceen
+        hwnd, dc = self._get_window_dc_with_retry()
+        return _capture_bitblt(hwnd, dc, widthScreen, heightScreen)
 
     def screenshot_desktop_bitblt(self):
         """桌面客户端后台截图：在 DPI 感知上下文内对客户区 DC 做 BitBlt。
@@ -138,7 +129,8 @@ class Window(Handle):
         # 多开摆位重断言：客户端启动后会自行挪回屏幕中央，只在启动时摆一次压不住
         self._desktop_assert_window_pos(self.root_handle_num)
         with dpi_awareness():
-            client_rect = GetClientRect(self.screenshot_handle_num)
+            hwnd = self.screenshot_handle_num
+            client_rect = GetClientRect(hwnd)
             widthScreen = client_rect[2] - client_rect[0]
             heightScreen = client_rect[3] - client_rect[1]
             if widthScreen <= 0 or heightScreen <= 0:
@@ -147,20 +139,7 @@ class Window(Handle):
                     '桌面客户端窗口处于最小化状态，无法截图。'
                     '请恢复游戏窗口（可被其他窗口遮挡，但不能最小化）'
                 )
-            hwndDc = GetDC(self.screenshot_handle_num)
-            mfcDc = CreateDCFromHandle(hwndDc)
-            saveDc = mfcDc.CreateCompatibleDC()
-            saveBitMap = CreateBitmap()
-            saveBitMap.CreateCompatibleBitmap(mfcDc, widthScreen, heightScreen)
-            saveDc.SelectObject(saveBitMap)
-            saveDc.BitBlt((0, 0), (widthScreen, heightScreen), mfcDc, (0, 0), SRCCOPY)
-            signedIntsArray = saveBitMap.GetBitmapBits(True)
-            imgSrceen = frombuffer(signedIntsArray, dtype='uint8')
-            imgSrceen.shape = (heightScreen, widthScreen, 4)
-            imgSrceen = cv2.cvtColor(imgSrceen, cv2.COLOR_BGR2RGB)
-            DeleteObject(saveBitMap.GetHandle())
-            saveDc.DeleteDC()
-            mfcDc.DeleteDC()
+            imgSrceen = _capture_bitblt(hwnd, GetDC(hwnd), widthScreen, heightScreen)
         # 客户端锁定大小导致未校准到目标尺寸时兜底缩放，保证与资产同尺寸
         target_w, target_h = self.screenshot_size
         if (widthScreen, heightScreen) != (target_w, target_h):
